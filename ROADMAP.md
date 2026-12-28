@@ -30,7 +30,7 @@ Linux and Windows.
 
 ## Epic 1: Foundations
 
-- [ ] 1.1 Rust workspace with separate core, adapters, tools and TUI
+- [x] 1.1 Rust workspace with separate core, adapters, tools and TUI
 - [ ] 1.2 Continuous integration on macOS, Linux and Windows
 - [ ] 1.3 Load and validate the `.staffetta` folder, with clear errors
 - [ ] 1.4 Cross-platform process launcher: environment cleanup, streaming output, stop
