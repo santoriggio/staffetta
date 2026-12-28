@@ -71,10 +71,9 @@ async fn model_options_instructions_and_tools_reach_the_session() {
     assert_eq!(seen["effort"], "low");
     assert_eq!(seen["servers"][0]["name"], "staffetta");
     assert_eq!(seen["servers"][0]["args"], json!(["tools"]));
-    assert_eq!(
-        seen["prompt"],
-        "<instructions>\nBe brief.\n</instructions>\n\nshow"
-    );
+    let prompt = seen["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("<instructions>\nBe brief.\n\nUse the tools of the \"staffetta\""));
+    assert!(prompt.ends_with("\n</instructions>\n\nshow"));
 }
 
 #[tokio::test]

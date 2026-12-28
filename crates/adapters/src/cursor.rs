@@ -299,15 +299,7 @@ impl Run {
         let model = self.configure(&id, &session).await?;
         self.emit(Event::Started { model }).await;
 
-        // There is no way to replace the standard instructions.
-        let prompt = match &self.request.instructions {
-            Some(instructions) => format!(
-                "<instructions>\n{}\n</instructions>\n\n{}",
-                instructions.trim(),
-                self.request.prompt
-            ),
-            None => self.request.prompt.clone(),
-        };
+        let prompt = self.prompt();
         let result = self
             .call(
                 "session/prompt",
@@ -328,6 +320,30 @@ impl Run {
                 ),
             },
         })
+    }
+
+    /// There is no way to replace the standard instructions, nor to take away
+    /// the built-in reading tools, so both go in the prompt.
+    fn prompt(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(instructions) = &self.request.instructions {
+            parts.push(instructions.trim().to_owned());
+        }
+        for server in &self.request.tool_servers {
+            parts.push(format!(
+                "Use the tools of the \"{}\" MCP server instead of your own whenever they can do \
+                 the job: they follow the rules of this project.",
+                server.name
+            ));
+        }
+        if parts.is_empty() {
+            return self.request.prompt.clone();
+        }
+        format!(
+            "<instructions>\n{}\n</instructions>\n\n{}",
+            parts.join("\n\n"),
+            self.request.prompt
+        )
     }
 
     /// Sets model and options, and returns the model in use. The model goes
