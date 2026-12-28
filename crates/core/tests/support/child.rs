@@ -30,10 +30,13 @@ fn main() {
         }
         // Starts another process that keeps writing to a file.
         "tree" => {
-            Command::new(env::current_exe().unwrap())
-                .args(["beat", &args[1]])
-                .spawn()
-                .unwrap();
+            let mut beat = Command::new(env::current_exe().unwrap());
+            beat.args(["beat", &args[1]]);
+            #[cfg(unix)]
+            if args.get(2).map(String::as_str) == Some("own-group") {
+                std::os::unix::process::CommandExt::process_group(&mut beat, 0);
+            }
+            beat.spawn().unwrap();
             println!("ready");
             if args.get(2).map(String::as_str) != Some("leave") {
                 thread::sleep(Duration::from_secs(60));

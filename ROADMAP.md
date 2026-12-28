@@ -38,7 +38,7 @@ Linux and Windows.
 
 ## Epic 2: Claude adapter
 
-- [ ] 2.1 Common adapter interface: start, stream, result, errors, usage
+- [x] 2.1 Common adapter interface: start, stream, result, errors, usage
 - [ ] 2.2 Run one prompt with Claude Code using your subscription
 - [ ] 2.3 Instructions, built-in tool choice and tool server for a single run
 - [ ] 2.4 Command line to run one prompt and see its log
