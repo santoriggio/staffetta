@@ -69,10 +69,10 @@ Linux and Windows.
 
 ## Epic 6: Agents and runner
 
-- [ ] 6.1 Agent folder: description, tools, knowledge, ordered prompts
-- [ ] 6.2 Model and options per prompt
-- [ ] 6.3 Run prompts in sequence with handoffs
-- [ ] 6.4 Check and Try commands
+- [x] 6.1 Agent folder: description, tools, knowledge, ordered prompts
+- [x] 6.2 Model and options per prompt
+- [x] 6.3 Run prompts in sequence with handoffs
+- [x] 6.4 Check and Try commands
 
 ## Epic 7: TUI and orchestrator
 

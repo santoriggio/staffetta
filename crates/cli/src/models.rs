@@ -1,12 +1,8 @@
 //! `staffetta models`: what each system offers.
 
-use std::path::Path;
-
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use staffetta_core::catalog::{Catalog, Model, Source};
-use staffetta_core::project::Project;
-
-use crate::systems::{adapter, system};
+use staffetta_runner::Harness;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -18,7 +14,8 @@ pub struct Args {
     refresh: bool,
 }
 
-pub async fn show(project: &Project, cwd: &Path, args: Args) -> Result<()> {
+pub async fn show(harness: &Harness, args: Args) -> Result<()> {
+    let project = harness.project();
     let mut catalog = Catalog::open(&project.cache_folder());
     let (only, model) = match args.choice.as_deref() {
         Some(choice) => match choice.split_once('/') {
@@ -37,13 +34,13 @@ pub async fn show(project: &Project, cwd: &Path, args: Args) -> Result<()> {
             .collect(),
     };
     for (at, name) in names.iter().enumerate() {
-        let system = system(project, name)?;
-        let adapter = adapter(name, system)?;
+        let system = harness.system(name).map_err(Error::msg)?;
+        let adapter = harness.adapter(name).map_err(Error::msg)?;
         let source = Source {
             name,
             system,
             adapter: adapter.as_ref(),
-            cwd,
+            cwd: project.root(),
         };
         if args.refresh {
             catalog.forget(name);

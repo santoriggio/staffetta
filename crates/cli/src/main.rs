@@ -1,7 +1,7 @@
+mod check;
 mod log;
 mod models;
 mod run;
-mod systems;
 mod tools;
 
 use std::env;
@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use staffetta_core::project::Project;
+use staffetta_runner::Harness;
 
 /// A bare harness for coding agents, in your terminal.
 #[derive(Parser)]
@@ -23,15 +24,17 @@ struct Cli {
 enum Command {
     /// Create a .staffetta folder here
     Init,
-    /// Check the .staffetta folder and report problems
+    /// Check the configuration and every agent. Runs no model
     Check,
     /// List the models of each system and their options
     Models(models::Args),
     /// Offer Staffetta's tools to an agent, over MCP. Started by the CLIs
     #[command(hide = true)]
     Tools(tools::Args),
-    /// Run one prompt and log it
-    Run(run::Args),
+    /// Run one prompt
+    Run(run::PromptArgs),
+    /// Run one agent
+    Try(run::AgentArgs),
     /// List the logged runs, newest first
     Runs,
     /// Show the log of a run
@@ -65,14 +68,17 @@ async fn execute(command: Command) -> Result<ExitCode> {
         _ => &cwd,
     };
     let project = Project::discover(start)?;
+    let harness = Harness::new(project);
+    let project = harness.project();
     match command {
         Command::Init => unreachable!("handled above"),
-        Command::Check => println!("{} is valid", project.folder().display()),
-        Command::Tools(args) => tools::serve(&project, args)?,
-        Command::Models(args) => models::show(&project, &cwd, args).await?,
-        Command::Run(args) => return run::run(&project, cwd, args).await,
-        Command::Runs => log::list(&project)?,
-        Command::Log { id } => log::show(&project, id)?,
+        Command::Check => return check::run(&harness).await,
+        Command::Tools(args) => tools::serve(project, args)?,
+        Command::Models(args) => models::show(&harness, args).await?,
+        Command::Run(args) => return run::prompt(&harness, args).await,
+        Command::Try(args) => return run::agent(&harness, args).await,
+        Command::Runs => log::list(project)?,
+        Command::Log { id } => log::show(project, id)?,
     }
     Ok(ExitCode::SUCCESS)
 }

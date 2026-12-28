@@ -34,3 +34,32 @@ fn a_run_that_cannot_start_is_still_logged() {
         .assert()
         .failure();
 }
+
+#[test]
+fn check_reports_the_problems_of_every_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    staffetta(dir.path()).arg("init").assert().success();
+    let agents = dir.path().join(".staffetta/agents");
+    for (name, prompt) in [
+        ("good", "Hello."),
+        ("lost", "+++\nmodel = \"nowhere/x\"\n+++\nHello."),
+    ] {
+        std::fs::create_dir(agents.join(name)).unwrap();
+        std::fs::write(agents.join(name).join("agent.toml"), "description = \"A\"").unwrap();
+        std::fs::write(agents.join(name).join("1-a.md"), prompt).unwrap();
+    }
+    let output = staffetta(dir.path()).arg("check").assert().failure();
+    let output = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(
+        output.contains("agent good is valid (1 prompt)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("1-a: no system is called \"nowhere\""),
+        "{output}"
+    );
+    staffetta(dir.path())
+        .args(["try", "missing", "hello"])
+        .assert()
+        .failure();
+}

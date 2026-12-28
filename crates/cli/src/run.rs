@@ -1,30 +1,25 @@
-//! `staffetta run`: one prompt on one system.
+//! `staffetta run` and `staffetta try`.
 
-use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::{fs, thread};
 
-use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
-use staffetta_core::adapter::{Event, Outcome, RunRequest, Session};
-use staffetta_core::catalog::{Catalog, CheckError, Source};
-use staffetta_core::project::Project;
-use staffetta_core::runlog::RunLog;
+use anyhow::{Context, Error, Result, bail};
+use staffetta_core::adapter::{Event, Outcome};
+use staffetta_core::agent::ModelChoice;
+use staffetta_runner::{AgentRun, Harness, RunInfo, Step, StepEvent};
 use tokio::sync::mpsc;
 
-use crate::log::describe;
-use crate::systems::{adapter, system};
-use crate::tools;
+use crate::log::{describe, model_name};
 
 #[derive(clap::Args)]
-pub struct Args {
+pub struct PromptArgs {
     /// What to ask. Read from standard input if left out
     prompt: Option<String>,
     /// System and model, such as claude/haiku. The system alone uses its default model
     #[arg(short, long, value_name = "SYSTEM[/MODEL]")]
-    model: Option<String>,
+    model: Option<ModelChoice>,
     /// Option of the model, such as effort=low. Can be repeated
     #[arg(short, long = "option", value_name = "NAME=VALUE", value_parser = parse_option)]
     options: Vec<(String, String)>,
@@ -36,6 +31,17 @@ pub struct Args {
     tools: Vec<String>,
 }
 
+#[derive(clap::Args)]
+pub struct AgentArgs {
+    /// Name of the agent
+    agent: String,
+    /// What to ask. Read from standard input if left out
+    request: Option<String>,
+    /// Run only this prompt of the agent, such as 2-select
+    #[arg(long, value_name = "PROMPT")]
+    only: Option<String>,
+}
+
 fn parse_option(text: &str) -> Result<(String, String), String> {
     match text.split_once('=') {
         Some((name, value)) if !name.is_empty() && !value.is_empty() => {
@@ -45,106 +51,85 @@ fn parse_option(text: &str) -> Result<(String, String), String> {
     }
 }
 
-/// What was asked, as kept in the run log.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RunInfo {
-    pub system: String,
-    pub model: Option<String>,
-    pub options: BTreeMap<String, String>,
-    pub prompt: String,
-    pub instructions: Option<String>,
-    pub tools: Vec<String>,
-}
-
-pub async fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
-    let config = project.config();
-    let (system_name, model) = match &args.model {
-        Some(text) => match text.split_once('/') {
-            Some((system, model)) => (system, Some(model.to_owned())),
-            None => (text.as_str(), None),
-        },
-        None => (
-            config
+pub async fn prompt(harness: &Harness, args: PromptArgs) -> Result<ExitCode> {
+    let choice = match args.model {
+        Some(choice) => choice,
+        None => ModelChoice {
+            system: harness
+                .project()
+                .config()
                 .default_system()
-                .context("no default system: set defaults.system or use --model")?,
-            None,
-        ),
+                .context("no default system: set defaults.system or use --model")?
+                .to_owned(),
+            model: None,
+        },
     };
-    let system = system(project, system_name)?;
-    let adapter = adapter(system_name, system)?;
-
-    // Whether somebody is there to answer a permission request.
-    let interactive = args.prompt.is_some() && io::stdin().is_terminal();
-    let prompt = match args.prompt {
-        Some(prompt) => prompt,
-        None => {
-            let mut prompt = String::new();
-            io::stdin().read_to_string(&mut prompt)?;
-            prompt
-        }
-    };
-    if prompt.trim().is_empty() {
-        bail!("the prompt is empty");
-    }
     let instructions = args
         .instructions
         .map(|path| {
             fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))
         })
         .transpose()?;
-
-    let info = RunInfo {
-        system: system_name.to_owned(),
-        model,
+    let step = Step {
+        name: "prompt".to_owned(),
+        system: choice.system,
+        model: choice.model,
         options: args.options.into_iter().collect(),
-        prompt,
         instructions,
         tools: args.tools,
     };
-    let source = Source {
-        name: system_name,
-        system,
-        adapter: adapter.as_ref(),
-        cwd: &cwd,
-    };
-    let mut catalog = Catalog::open(&project.cache_folder());
-    match catalog
-        .check(source, info.model.as_deref(), &info.options)
-        .await
-    {
-        Ok(()) => {}
-        Err(CheckError::Mismatch(mismatch)) => return Err(mismatch.into()),
-        // The CLI still has the last word when it starts.
-        Err(CheckError::Unknown(error)) => eprintln!("model and options not checked: {error}"),
-    }
-    let mut log =
-        RunLog::create(&project.runs_folder(), &info).context("cannot create the run log")?;
-    let (tool_servers, builtin_tools) = tools::split(project, info.tools)?;
-    let request = RunRequest {
-        prompt: info.prompt,
-        instructions: info.instructions,
-        model: info.model,
-        options: info.options,
-        cwd,
-        builtin_tools,
-        tool_servers,
-        scratch: log.folder().to_owned(),
-    };
-    eprintln!("run {}", log.id());
+    start(harness, None, args.prompt, vec![step]).await
+}
 
-    let outcome = match adapter.start(request) {
-        Ok(session) => follow(session, &mut log, interactive).await?,
-        Err(error) => {
-            let outcome = Outcome::Failed {
-                error: error.to_string(),
-            };
-            log.append(&Event::Finished {
-                outcome: outcome.clone(),
-            })?;
-            outcome
+pub async fn agent(harness: &Harness, args: AgentArgs) -> Result<ExitCode> {
+    let mut steps = harness
+        .agent(&args.agent)
+        .and_then(|agent| harness.steps(&agent))
+        .map_err(|problems| Error::msg(problems.join("\n")))?;
+    if let Some(only) = args.only {
+        let known: Vec<_> = steps.iter().map(|step| step.name.clone()).collect();
+        steps.retain(|step| step.name == only);
+        if steps.is_empty() {
+            bail!(
+                "{} has no prompt \"{only}\" (it has: {})",
+                args.agent,
+                known.join(", ")
+            );
+        }
+    }
+    start(harness, Some(args.agent), args.request, steps).await
+}
+
+async fn start(
+    harness: &Harness,
+    agent: Option<String>,
+    request: Option<String>,
+    steps: Vec<Step>,
+) -> Result<ExitCode> {
+    // Whether somebody is there to answer a permission request.
+    let interactive = request.is_some() && io::stdin().is_terminal();
+    let request = match request {
+        Some(request) => request,
+        None => {
+            let mut request = String::new();
+            io::stdin().read_to_string(&mut request)?;
+            request
         }
     };
-    Ok(match outcome {
+    if request.trim().is_empty() {
+        bail!("the request is empty");
+    }
+    let info = RunInfo {
+        agent,
+        request,
+        steps,
+    };
+    let run = harness.start(info.clone()).await?;
+    for warning in &run.warnings {
+        eprintln!("{warning}");
+    }
+    eprintln!("run {}", run.id());
+    Ok(match follow(run, &info.steps, interactive).await? {
         Outcome::Done { .. } => ExitCode::SUCCESS,
         Outcome::Failed { error } => {
             eprintln!("error: {error}");
@@ -157,32 +142,44 @@ pub async fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode
     })
 }
 
-/// Shows and logs the events until the last one. The answer goes to standard
-/// output and everything else to standard error, so the output can be piped.
-async fn follow(mut session: Session, log: &mut RunLog, interactive: bool) -> Result<Outcome> {
+/// Shows the events until the last one. The answer of the last step goes to
+/// standard output and everything else to standard error, so the output can be
+/// piped.
+async fn follow(mut run: AgentRun, steps: &[Step], interactive: bool) -> Result<Outcome> {
     let (answers, mut answered) = mpsc::unbounded_channel::<(String, bool)>();
+    let mut shown_step = None;
+    let mut last = None;
     loop {
-        let event = tokio::select! {
-            event = session.next_event() => event.context("the run ended without an outcome")?,
+        let next = tokio::select! {
+            next = run.next_event() => next.context("cannot write the run log")?,
             Some((id, allow)) = answered.recv() => {
-                session.answer(id, allow);
+                run.answer(id, allow);
                 continue;
             }
             _ = tokio::signal::ctrl_c() => {
-                session.stop();
+                run.stop();
                 continue;
             }
         };
-        log.append(&event).context("cannot write the run log")?;
+        let Some(StepEvent { step, event }) = next else {
+            return last.context("the run ended without an outcome");
+        };
+        if steps.len() > 1 && shown_step.as_ref() != Some(&step) {
+            if let Some(step) = steps.iter().find(|known| known.name == step) {
+                eprintln!("\n{}  {}", step.name, model_name(step));
+            }
+            shown_step = Some(step);
+        }
         match event {
-            Event::Finished { outcome } => return Ok(outcome),
-            Event::Text { text } => println!("{text}"),
+            Event::Finished { outcome } => last = Some(outcome),
+            Event::Text { text } if run.is_last_step() => println!("{text}"),
+            Event::Text { text } => eprintln!("{text}"),
             Event::PermissionRequested { id, tool, input } => {
                 if interactive {
                     ask(id, format!("Allow {tool} {input}? [y/N] "), answers.clone());
                 } else {
                     eprintln!("denied {tool}: nobody is here to approve it");
-                    session.answer(id, false);
+                    run.answer(id, false);
                 }
             }
             other => {

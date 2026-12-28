@@ -46,7 +46,9 @@ fn main() {
             "session/prompt" => {
                 let prompt = params["prompt"][0]["text"].as_str().unwrap();
                 let seen = json!({"prompt": prompt, "effort": effort, "servers": servers});
-                run(&mut input, prompt, &seen);
+                // What to do comes after the instructions, if there are any.
+                let asked = prompt.rsplit("</instructions>\n\n").next().unwrap();
+                run(&mut input, asked, &seen);
                 let reason = if prompt == "refuse" {
                     "refusal"
                 } else {

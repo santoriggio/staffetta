@@ -4,22 +4,29 @@ use anyhow::{Context, Result};
 use staffetta_core::adapter::{Event, Outcome, Usage};
 use staffetta_core::project::Project;
 use staffetta_core::runlog::{self, LoggedRun};
-
-use crate::run::RunInfo;
+use staffetta_runner::{RunInfo, Step, StepEvent};
 
 /// Longest tool input or output shown on one line.
 const PREVIEW: usize = 100;
 
-type Logged = LoggedRun<RunInfo, Event>;
+type Logged = LoggedRun<RunInfo, StepEvent>;
 
 fn read(project: &Project, id: &str) -> Result<Logged> {
     runlog::read(&project.runs_folder(), id).with_context(|| format!("cannot read run {id}"))
 }
 
-fn model_name(run: &RunInfo) -> String {
-    match &run.model {
-        Some(model) => format!("{}/{model}", run.system),
-        None => run.system.clone(),
+pub fn model_name(step: &Step) -> String {
+    match &step.model {
+        Some(model) => format!("{}/{model}", step.system),
+        None => step.system.clone(),
+    }
+}
+
+/// The agent, or the model for a prompt without one.
+fn who(run: &RunInfo) -> String {
+    match &run.agent {
+        Some(agent) => agent.clone(),
+        None => run.steps.first().map(model_name).unwrap_or_default(),
     }
 }
 
@@ -30,8 +37,8 @@ pub fn list(project: &Project) -> Result<()> {
             Ok(logged) => println!(
                 "{id}  {:<10}  {:<24}  {}",
                 status(&logged),
-                model_name(&logged.run),
-                preview(&logged.run.prompt)
+                who(&logged.run),
+                preview(&logged.run.request)
             ),
             Err(error) => println!("{id}  {error:#}"),
         }
@@ -40,8 +47,13 @@ pub fn list(project: &Project) -> Result<()> {
 }
 
 fn status(logged: &Logged) -> &'static str {
-    match logged.entries.last().map(|entry| &entry.event) {
-        Some(Event::Finished { outcome }) => match outcome {
+    let last_step = logged.run.steps.last().map(|step| &step.name);
+    let Some(StepEvent { step, event }) = logged.entries.last().map(|entry| &entry.event) else {
+        return "unfinished";
+    };
+    match event {
+        Event::Finished { outcome } => match outcome {
+            Outcome::Done { .. } if last_step != Some(step) => "unfinished",
             Outcome::Done { .. } => "done",
             Outcome::Failed { .. } => "failed",
             Outcome::Stopped => "stopped",
@@ -59,19 +71,34 @@ pub fn show(project: &Project, id: Option<String>) -> Result<()> {
             .context("no run has been logged yet")?,
     };
     let Logged { run, entries } = read(project, &id)?;
-    println!("run      {id}\nmodel    {}", model_name(&run));
-    for (name, value) in &run.options {
-        println!("option   {name}={value}");
+    println!("run      {id}");
+    if let Some(agent) = &run.agent {
+        println!("agent    {agent}");
     }
-    println!("prompt   {}\n", run.prompt.trim_end());
+    println!("request  {}", run.request.trim_end());
     let start = entries.first().map(|entry| entry.at);
+    let mut shown_step = None;
     for entry in &entries {
+        let StepEvent { step, event } = &entry.event;
+        if shown_step != Some(step) {
+            shown_step = Some(step);
+            if let Some(step) = run.steps.iter().find(|known| known.name == *step) {
+                println!("\n{}  {}{}", step.name, model_name(step), options(step));
+            }
+        }
         let seconds = start.map_or(0.0, |start| entry.at.duration_since(start).as_secs_f64());
-        if let Some(line) = describe(&entry.event) {
+        if let Some(line) = describe(event) {
             println!("{seconds:>7.1}s  {line}");
         }
     }
     Ok(())
+}
+
+fn options(step: &Step) -> String {
+    step.options
+        .iter()
+        .map(|(name, value)| format!("  {name}={value}"))
+        .collect()
 }
 
 /// One line for an event, or `None` if there is nothing to say.
