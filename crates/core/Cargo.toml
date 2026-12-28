@@ -11,9 +11,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.25"
+tokio = { version = "1.55.1", features = ["rt", "process", "io-util", "macros", "time", "sync"] }
 toml = "1.2.3"
+which = "8.0.7"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1.55.1", features = ["rt-multi-thread"] }
+
+# Stand-in for a CLI in the launcher tests.
+[[bin]]
+name = "staffetta-test-child"
+path = "tests/support/child.rs"
+test = false
+doc = false

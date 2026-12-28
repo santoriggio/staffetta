@@ -33,7 +33,7 @@ Linux and Windows.
 - [x] 1.1 Rust workspace with separate core, adapters, tools and TUI
 - [x] 1.2 Continuous integration on macOS, Linux and Windows
 - [x] 1.3 Load and validate the `.staffetta` folder, with clear errors
-- [ ] 1.4 Cross-platform process launcher: environment cleanup, streaming output, stop
+- [x] 1.4 Cross-platform process launcher: environment cleanup, streaming output, stop
 - [ ] 1.5 Local run log
 
 ## Epic 2: Claude adapter
