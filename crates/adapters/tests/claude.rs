@@ -1,12 +1,11 @@
-use std::collections::BTreeMap;
-use std::path::Path;
+mod common;
+
 use std::time::Duration;
 
+use common::{answer, error, finish, request, tool_server};
 use serde_json::Value;
 use staffetta_adapters::claude::ClaudeCode;
-use staffetta_core::adapter::{
-    Adapter, AdapterError, Event, Outcome, RunRequest, Session, ToolServer, Usage,
-};
+use staffetta_core::adapter::{Adapter, AdapterError, Event, Outcome, RunRequest, Session, Usage};
 use staffetta_core::project::{System, SystemKind};
 
 fn claude(command: &str) -> ClaudeCode {
@@ -17,54 +16,14 @@ fn claude(command: &str) -> ClaudeCode {
     })
 }
 
-fn request(prompt: &str, dir: &Path) -> RunRequest {
-    RunRequest {
-        prompt: prompt.to_owned(),
-        instructions: None,
-        model: None,
-        options: BTreeMap::new(),
-        cwd: dir.to_owned(),
-        builtin_tools: Vec::new(),
-        tool_servers: Vec::new(),
-        scratch: dir.to_owned(),
-    }
-}
-
 fn start(request: RunRequest) -> Session {
     claude(env!("CARGO_BIN_EXE_staffetta-fake-claude"))
         .start(request)
         .unwrap()
 }
 
-/// Runs to the end, answering every permission request with `allow`.
 async fn run(request: RunRequest, allow: bool) -> Vec<Event> {
-    let mut session = start(request);
-    let mut events = Vec::new();
-    while let Some(event) = session.next_event().await {
-        if let Event::PermissionRequested { id, .. } = &event {
-            session.answer(id, allow);
-        }
-        events.push(event);
-    }
-    events
-}
-
-fn answer(events: &[Event]) -> &str {
-    match events.last() {
-        Some(Event::Finished {
-            outcome: Outcome::Done { text, .. },
-        }) => text,
-        other => panic!("not done: {other:?}"),
-    }
-}
-
-fn error(events: &[Event]) -> &str {
-    match events.last() {
-        Some(Event::Finished {
-            outcome: Outcome::Failed { error },
-        }) => error,
-        other => panic!("not failed: {other:?}"),
-    }
+    finish(start(request), allow).await
 }
 
 #[tokio::test]
@@ -101,11 +60,7 @@ async fn the_request_reaches_the_command_line() {
     request.model = Some("haiku".into());
     request.options.insert("effort".into(), "low".into());
     request.builtin_tools = vec!["Read".into(), "Bash".into()];
-    request.tool_servers.push(ToolServer {
-        name: "staffetta".into(),
-        command: "staffetta".into(),
-        args: vec!["tools".into()],
-    });
+    request.tool_servers.push(tool_server());
     let events = run(request, false).await;
     let seen: Value = serde_json::from_str(answer(&events)).unwrap();
     let args: Vec<_> = seen["args"].as_array().unwrap().iter().collect();
@@ -161,11 +116,7 @@ async fn the_user_decides_on_builtin_tools() {
 async fn our_own_tools_need_no_approval() {
     let dir = tempfile::tempdir().unwrap();
     let mut request = request("use mcp__staffetta__search", dir.path());
-    request.tool_servers.push(ToolServer {
-        name: "staffetta".into(),
-        command: "staffetta".into(),
-        args: Vec::new(),
-    });
+    request.tool_servers.push(tool_server());
     let events = run(request, false).await;
     assert_eq!(answer(&events), "allowed");
     assert!(

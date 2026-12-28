@@ -46,9 +46,9 @@ Linux and Windows.
 ## Epic 3: Cursor adapter
 
 - [x] 3.0 Repeat the epic 0 checks on the Cursor CLIs and choose the adapter
-- [ ] 3.1 Connect over ACP or the headless mode, as decided in 3.0
-- [ ] 3.2 Instructions, built-in tool limits and tool server
-- [ ] 3.3 Same tests as the Claude adapter
+- [x] 3.1 Connect over ACP or the headless mode, as decided in 3.0
+- [x] 3.2 Instructions, built-in tool limits and tool server
+- [x] 3.3 Same tests as the Claude adapter
 
 ## Epic 4: Model catalog
 

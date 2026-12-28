@@ -121,6 +121,12 @@ pub enum AdapterError {
         system: &'static str,
         option: String,
     },
+    #[error("{system} has no built-in tool \"{tool}\" (it has: {known})")]
+    UnknownTool {
+        system: &'static str,
+        tool: String,
+        known: String,
+    },
 }
 
 pub trait Adapter: Send + Sync {
