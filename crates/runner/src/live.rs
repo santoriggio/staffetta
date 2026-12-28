@@ -479,9 +479,14 @@ mod tests {
 
     /// The program in `examples/`, which Cargo builds together with the tests.
     fn example() -> String {
-        let deps = std::env::current_exe().unwrap();
-        let folder = deps.parent().unwrap().parent().unwrap().join("examples");
-        let program = folder.join(format!("flow{}", std::env::consts::EXE_SUFFIX));
+        // Where tests are, below the build folder, depends on the version of Cargo.
+        let test = std::env::current_exe().unwrap();
+        let name = format!("examples/flow{}", std::env::consts::EXE_SUFFIX);
+        let program = test
+            .ancestors()
+            .map(|folder| folder.join(&name))
+            .find(|program| program.is_file())
+            .expect("the example is built");
         format!("command = ['{}']", program.display())
     }
 
