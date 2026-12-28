@@ -16,6 +16,16 @@ use crate::project::is_valid_name;
 
 pub const AGENT_FILE: &str = "agent.toml";
 
+const STARTER_FILE: &str = r#"# The orchestrator reads this to decide when to run the agent.
+description = "Describe what this agent does"
+# Staffetta's tools: files, read, search, knowledge.
+tools = ["files", "read", "search"]
+# Notes from .staffetta/knowledge that every prompt starts with.
+knowledge = []
+"#;
+
+const STARTER_PROMPT: &str = "Write here what the agent has to do.\n";
+
 /// Surrounds the settings at the top of a prompt.
 const FENCE: &str = "+++";
 
@@ -196,7 +206,9 @@ fn parse_prompt(name: &str, text: &str) -> Result<Prompt, String> {
     // Some editors on Windows add a mark at the start.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let (settings, body) = split_settings(text)?;
-    let settings: Settings = toml::from_str(&settings).map_err(|error| error.to_string())?;
+    // The blank line stands for the fence, so that errors name the right line.
+    let settings: Settings =
+        toml::from_str(&format!("\n{settings}")).map_err(|error| error.to_string())?;
     if body.trim().is_empty() {
         return Err("the prompt is empty".to_owned());
     }
@@ -220,21 +232,67 @@ fn parse_prompt(name: &str, text: &str) -> Result<Prompt, String> {
     })
 }
 
-fn split_settings(text: &str) -> Result<(String, String), String> {
-    let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some(FENCE) {
-        return Ok((String::new(), text.to_owned()));
+/// The settings and the text after them. No settings are an empty string.
+fn split_settings(text: &str) -> Result<(&str, &str), String> {
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    if first.trim_end() != FENCE {
+        return Ok(("", text));
     }
-    // The blank first line keeps the line numbers of errors right.
-    let mut settings = String::from("\n");
-    for line in lines.by_ref() {
+    let mut end = first.len();
+    for line in lines {
         if line.trim_end() == FENCE {
-            return Ok((settings, lines.collect::<Vec<_>>().join("\n")));
+            return Ok((&text[first.len()..end], &text[end + line.len()..]));
         }
-        settings.push_str(line);
-        settings.push('\n');
+        end += line.len();
     }
     Err(format!("the settings are not closed by {FENCE}"))
+}
+
+/// Writes the model and options of one prompt, leaving the rest of its file as
+/// it is.
+pub fn set_model(
+    agents_folder: &Path,
+    agent: &str,
+    prompt: &str,
+    choice: &ModelChoice,
+    options: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let path = agents_folder.join(agent).join(format!("{prompt}.md"));
+    let explain = |error: io::Error| format!("{}: {error}", path.display());
+    let text = fs::read_to_string(&path).map_err(explain)?;
+    let (settings, body) = split_settings(&text)?;
+    let mut settings: toml_edit::DocumentMut = settings
+        .parse()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    settings["model"] = toml_edit::value(choice.to_string());
+    if options.is_empty() {
+        settings.remove("options");
+    } else {
+        let table: toml_edit::InlineTable = options.iter().collect();
+        settings["options"] = toml_edit::value(table);
+    }
+    // Written aside first, so that a crash cannot leave half a prompt.
+    let new = path.with_extension("md.new");
+    fs::write(&new, format!("{FENCE}\n{settings}{FENCE}\n{body}")).map_err(explain)?;
+    fs::rename(&new, &path).map_err(explain)
+}
+
+/// Creates an agent to start from.
+pub fn create(agents_folder: &Path, name: &str) -> Result<(), String> {
+    if !is_valid_name(name) {
+        return Err("use only letters, digits, - and _".to_owned());
+    }
+    let folder = agents_folder.join(name);
+    if folder.exists() {
+        return Err(format!("there is already an agent \"{name}\""));
+    }
+    let write = || {
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(AGENT_FILE), STARTER_FILE)?;
+        fs::write(folder.join("1-start.md"), STARTER_PROMPT)
+    };
+    write().map_err(|error| format!("{}: {error}", folder.display()))
 }
 
 #[cfg(test)]
@@ -308,6 +366,31 @@ mod tests {
         assert!(same[0].contains("same number"), "{same:?}");
         let none = agent(&[FILE, ("notes.md", "A")]).unwrap_err();
         assert!(none[0].contains("no prompt"), "{none:?}");
+    }
+
+    #[test]
+    fn changing_the_model_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        create(dir.path(), "new").unwrap();
+        assert!(create(dir.path(), "new").is_err());
+        let file = dir.path().join("new/1-start.md");
+        let choice = "cursor/fast".parse().unwrap();
+        let options = BTreeMap::from([("effort".to_owned(), "low".to_owned())]);
+        set_model(dir.path(), "new", "1-start", &choice, &options).unwrap();
+        let prompt = &load(dir.path(), "new").unwrap().prompts[0];
+        assert_eq!(prompt.model.as_ref(), Some(&choice));
+        assert_eq!(prompt.options, options);
+
+        fs::write(
+            &file,
+            "+++\n# why\ntools = [\"Bash\"]\noptions = { a = 1 }\n+++\nBody.\n\nEnd\n",
+        )
+        .unwrap();
+        set_model(dir.path(), "new", "1-start", &choice, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "+++\n# why\ntools = [\"Bash\"]\nmodel = \"cursor/fast\"\n+++\nBody.\n\nEnd\n"
+        );
     }
 
     #[test]

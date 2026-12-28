@@ -5,19 +5,20 @@ mod run;
 mod tools;
 
 use std::env;
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use staffetta_core::project::Project;
 use staffetta_runner::Harness;
 
 /// A bare harness for coding agents, in your terminal.
 #[derive(Parser)]
-#[command(version, arg_required_else_help = true)]
+#[command(version, after_help = "Without a command, opens the interface.")]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -55,8 +56,15 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn execute(command: Command) -> Result<ExitCode> {
+async fn execute(command: Option<Command>) -> Result<ExitCode> {
     let cwd = env::current_dir()?;
+    let Some(command) = command else {
+        if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+            bail!("the interface needs a terminal: see `staffetta help` for the commands");
+        }
+        staffetta_tui::run(Harness::new(Project::discover(&cwd)?)).await?;
+        return Ok(ExitCode::SUCCESS);
+    };
     if let Command::Init = command {
         let project = Project::init(&cwd)?;
         println!("Created {}", project.folder().display());

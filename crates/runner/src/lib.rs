@@ -12,15 +12,17 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use staffetta_adapters::adapter_for;
 use staffetta_core::adapter::{Adapter, ToolServer};
 use staffetta_core::agent::{self, Agent, Problems};
-use staffetta_core::catalog::{Catalog, CheckError, Source};
+use staffetta_core::catalog::{Catalog, CheckError, Model, ModelOption, Source};
 use staffetta_core::project::{Project, System};
 use staffetta_core::runlog::RunLog;
 use staffetta_tools::{SERVER_NAME, Tool};
+use tokio::sync::Mutex;
 
 use desk::Desk;
 use run::AgentRun;
@@ -76,13 +78,17 @@ pub struct Harness {
     project: Project,
     /// Replaced in tests.
     adapters: fn(&System) -> Option<Box<dyn Adapter>>,
+    /// Shared, so that a system is asked only once.
+    catalog: Arc<Mutex<Catalog>>,
 }
 
 impl Harness {
     pub fn new(project: Project) -> Self {
+        let catalog = Catalog::open(&project.cache_folder());
         Self {
             project,
             adapters: adapter_for,
+            catalog: Arc::new(Mutex::new(catalog)),
         }
     }
 
@@ -161,9 +167,38 @@ impl Harness {
         }
     }
 
+    /// The models a system offers.
+    pub async fn models(&self, system: &str) -> Result<Vec<Model>, String> {
+        let adapter = self.adapter(system)?;
+        let mut catalog = self.catalog.lock().await;
+        let models = catalog.models(self.source(system, adapter.as_ref())?).await;
+        models.map(<[_]>::to_vec).map_err(|error| error.to_string())
+    }
+
+    /// The options of one model.
+    pub async fn options(&self, system: &str, model: &str) -> Result<Vec<ModelOption>, String> {
+        let adapter = self.adapter(system)?;
+        let mut catalog = self.catalog.lock().await;
+        let source = self.source(system, adapter.as_ref())?;
+        let model = catalog.model(source, model).await;
+        let model = model.map_err(|error| error.to_string())?;
+        Ok(model
+            .and_then(|model| model.options.clone())
+            .unwrap_or_default())
+    }
+
+    fn source<'a>(&'a self, name: &'a str, adapter: &'a dyn Adapter) -> Result<Source<'a>, String> {
+        Ok(Source {
+            name,
+            system: self.system(name)?,
+            adapter,
+            cwd: self.project.root(),
+        })
+    }
+
     /// Looks for anything that would make the steps fail. Runs no model.
     pub async fn check(&self, steps: &[Step]) -> Findings {
-        let mut catalog = Catalog::open(&self.project.cache_folder());
+        let mut catalog = self.catalog.lock().await;
         let mut found = Findings::default();
         for step in steps {
             let name = &step.name;

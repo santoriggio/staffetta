@@ -16,6 +16,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 staffetta-core.workspace = true
 staffetta-runner.workspace = true
 staffetta-tools.workspace = true
+staffetta-tui.workspace = true
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "signal"] }
 
 [dev-dependencies]

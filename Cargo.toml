@@ -14,6 +14,7 @@ staffetta-core = { path = "crates/core" }
 staffetta-adapters = { path = "crates/adapters" }
 staffetta-runner = { path = "crates/runner" }
 staffetta-tools = { path = "crates/tools" }
+staffetta-tui = { path = "crates/tui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -25,6 +25,11 @@ and signed in.
     cargo install --path crates/cli
     cd your-project
     staffetta init
+    staffetta
+
+That opens the chat with the orchestrator, described [below](#the-interface).
+The same things work as single commands, useful in scripts:
+
     staffetta models
     staffetta models claude/opus
     staffetta run -m claude/haiku -o effort=low "What does this project do?" -t files,read,search
@@ -45,6 +50,25 @@ passwords and keys they recognise.
 Any other name is a built-in tool of the CLI. For Claude Code they are the likes
 of `Read` and `Bash`. For Cursor they are `edit`, `delete`, `move`, `execute` and
 `fetch`, while its own reading is always allowed.
+
+## The interface
+
+You write to the orchestrator, an agent like the others in
+`.staffetta/agents/orchestrator/`: edit it to change how it works. It runs your
+other agents, and you see what each of them does while it happens.
+
+- `/agents` lists the agents, with their prompts and any mistake in them. `n`
+  creates one and `m` changes its model.
+- `/model explorer 2-select` chooses the model and options of one prompt. The
+  lists come from each system, and the choice is written in the prompt's file.
+- `ctrl+o` opens the full answer an agent handed over.
+- `esc` interrupts, and what you write in the meantime is sent afterwards.
+
+When an agent asks for permission, the question appears above the footer.
+
+Each message starts the orchestrator again with the conversation so far, up to
+about 60 KB. That is what lets you change its model, or even its system, in the
+middle of a conversation. The price is that long conversations cost more tokens.
 
 ## Agents
 

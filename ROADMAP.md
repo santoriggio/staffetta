@@ -76,11 +76,11 @@ Linux and Windows.
 
 ## Epic 7: TUI and orchestrator
 
-- [ ] 7.1 Chat screen with the teal theme
-- [ ] 7.2 Live agent activity and full handoffs
-- [ ] 7.3 Minimal orchestrator you can edit
-- [ ] 7.4 `/agents` screen and `/model` picker with options
-- [ ] 7.5 Approvals and interruption
+- [x] 7.1 Chat screen with the teal theme
+- [x] 7.2 Live agent activity and full handoffs
+- [x] 7.3 Minimal orchestrator you can edit
+- [x] 7.4 `/agents` screen and `/model` picker with options
+- [x] 7.5 Approvals and interruption
 
 ## Epic 8: Flows and your tools
 
