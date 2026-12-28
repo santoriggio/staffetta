@@ -25,6 +25,8 @@ and signed in.
     cargo install --path crates/cli
     cd your-project
     staffetta init
+    staffetta models
+    staffetta models claude/opus
     staffetta run -m claude/haiku -o effort=low "What does this project do?" -t Read,Glob
     staffetta runs
     staffetta log
@@ -32,3 +34,8 @@ and signed in.
 `-t` names the built-in tools the agent may use, by the CLI's own names. For
 Claude Code they are the likes of `Read` and `Bash`. For Cursor they are `edit`,
 `delete`, `move`, `execute` and `fetch`, while reading is always allowed.
+
+`staffetta models` asks each CLI which models your account has, and which
+options each one takes. The answers are kept for a day, or until the CLI is
+updated; `--refresh` asks again. A run with a model or an option that does not
+exist stops before it starts.
