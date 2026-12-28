@@ -1,0 +1,18 @@
+# Staffetta
+
+A bare harness for coding agents, in your terminal.
+
+Staffetta connects the CLIs you already use (Claude Code and Cursor) to tools,
+agents and flows that you define. It does not impose a way of working: it gives
+you fast search, clean handoffs between agents, versions and evals.
+
+> Early development. See [ROADMAP.md](ROADMAP.md) for what exists and what is next.
+
+## How it works
+
+Staffetta never talks to a model directly. It starts a CLI, which reasons and
+calls tools, then collects the result and passes it to the next step. You keep
+the login and the models you already have.
+
+Everything you configure lives in a `.staffetta/` folder at the root of your
+project, as plain text files. Commit it if you want to share it.

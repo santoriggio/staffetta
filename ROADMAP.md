@@ -1,0 +1,106 @@
+# Roadmap
+
+A task is done when it works on macOS and its automated tests pass on macOS,
+Linux and Windows.
+
+## Git flow
+
+- `main` always works.
+- One branch per epic, created from `main` when work on it starts. One branch
+  per task, created from its epic.
+- A task returns to its epic as a single commit. A finished epic goes into
+  `main` with one merge commit.
+- One epic open at a time. Branches are deleted after merging.
+
+## Portability rules
+
+- Paths, home folder and config locations come from libraries, never by hand.
+- Programs start as a program plus arguments, never through a shell.
+- Stopping a run stops the whole process tree, with one implementation per
+  system behind the same interface.
+- Terminal keys and colors go through a cross-platform library.
+
+## Epic 0: Checks before building
+
+- [ ] 0.1 Confirm Claude Code uses the subscription when another program starts it
+- [ ] 0.2 Capture the model and option list from Claude Code
+- [ ] 0.3 Check that Claude Code accepts our tool server and our instructions
+- [ ] 0.4 Check how Claude Code forwards permission requests
+- [ ] 0.5 Write down the findings
+
+## Epic 1: Foundations
+
+- [ ] 1.1 Rust workspace with separate core, adapters, tools and TUI
+- [ ] 1.2 Continuous integration on macOS, Linux and Windows
+- [ ] 1.3 Load and validate the `.staffetta` folder, with clear errors
+- [ ] 1.4 Cross-platform process launcher: environment cleanup, streaming output, stop
+- [ ] 1.5 Local run log
+
+## Epic 2: Claude adapter
+
+- [ ] 2.1 Common adapter interface: start, stream, result, errors, usage
+- [ ] 2.2 Run one prompt with Claude Code using your subscription
+- [ ] 2.3 Instructions, built-in tool choice and tool server for a single run
+- [ ] 2.4 Command line to run one prompt and see its log
+
+## Epic 3: Cursor adapter
+
+- [ ] 3.0 Repeat the epic 0 checks on the Cursor CLIs and choose the adapter
+- [ ] 3.1 Connect over ACP or the headless mode, as decided in 3.0
+- [ ] 3.2 Instructions, built-in tool limits and tool server
+- [ ] 3.3 Same tests as the Claude adapter
+
+## Epic 4: Model catalog
+
+- [ ] 4.1 Generic shape for models and options
+- [ ] 4.2 Ask each system for its list
+- [ ] 4.3 Local cache and refresh
+- [ ] 4.4 Check saved models and options before a run
+- [ ] 4.5 Manual entry when a system cannot answer
+
+## Epic 5: Tool server and search
+
+- [ ] 5.1 MCP server with per-agent tool permissions
+- [ ] 5.2 `files` and `read`, with secret removal
+- [ ] 5.3 `search` built on the ripgrep libraries, with short grouped results
+- [ ] 5.4 `knowledge` over shared notes and rules
+- [ ] 5.5 Benchmark on a large repository
+
+## Epic 6: Agents and runner
+
+- [ ] 6.1 Agent folder: description, tools, knowledge, ordered prompts
+- [ ] 6.2 Model and options per prompt
+- [ ] 6.3 Run prompts in sequence with handoffs
+- [ ] 6.4 Check and Try commands
+
+## Epic 7: TUI and orchestrator
+
+- [ ] 7.1 Chat screen with the teal theme
+- [ ] 7.2 Live agent activity and full handoffs
+- [ ] 7.3 Minimal orchestrator you can edit
+- [ ] 7.4 `/agents` screen and `/model` picker with options
+- [ ] 7.5 Approvals and interruption
+
+## Epic 8: Flows and your tools
+
+- [ ] 8.1 Flows as a list of steps with approvals
+- [ ] 8.2 Flows as your own program
+- [ ] 8.3 Your tools: any program with JSON in and out
+- [ ] 8.4 Orchestrator lists and starts flows, `/flows`
+
+## Epic 9: Versions and evals
+
+- [ ] 9.1 Numbered versions, differences and rollback
+- [ ] 9.2 Eval cases and runs, with the number of calls shown first
+- [ ] 9.3 Compare versions, models, options or systems with `/eval`
+- [ ] 9.4 Inspect: what an agent received and did, tokens and time
+
+## Epic 10: Windows and Linux
+
+- [ ] 10.1 Manual test of every screen and flow on both
+- [ ] 10.2 Fix differences in terminals, paths and process handling
+- [ ] 10.3 Installable builds for the three systems
+
+## Later
+
+RAG, ready-made flows, instruction suggestions and our own edit tool.
