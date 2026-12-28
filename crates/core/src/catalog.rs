@@ -22,7 +22,7 @@ const MAX_AGE: SignedDuration = SignedDuration::from_hours(24);
 const SIMILAR: f64 = 0.8;
 
 /// The model to look at when a prompt names none. Every system so far has it.
-const DEFAULT_MODEL: &str = "default";
+pub const DEFAULT_MODEL: &str = "default";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
@@ -163,6 +163,12 @@ impl Catalog {
             self.save()?;
         }
         Ok(&self.listings[source.name].models)
+    }
+
+    /// What is remembered of a model, without asking.
+    pub fn known(&self, system: &str, id: &str) -> Option<&Model> {
+        let models = &self.listings.get(system)?.models;
+        models.iter().find(|model| model.id == id)
     }
 
     /// One model with its options, or `None` if the system does not list it.

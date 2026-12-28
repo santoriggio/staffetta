@@ -28,6 +28,9 @@ pub fn inspect(project: &Project, id: &str) -> io::Result<String> {
         let _ = write!(text, "# {name}");
         if let Some(step) = step {
             let _ = write!(text, " · {}", step.model_name());
+            if step.is_a_guess() {
+                text.push_str(" (not evaluated)");
+            }
             for (option, value) in &step.options {
                 let _ = write!(text, "  {option}={value}");
             }

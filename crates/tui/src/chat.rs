@@ -33,6 +33,8 @@ struct Block {
     /// `None` for the orchestrator, which speaks for itself.
     title: Option<String>,
     model: String,
+    /// Nobody knows how the prompt does on this model.
+    is_a_guess: bool,
     items: Vec<Item>,
     outcome: Option<Outcome>,
 }
@@ -226,15 +228,15 @@ impl Chat {
         let at = found.unwrap_or_else(|| {
             let info = self.infos.get(run);
             let title = (!is_root).then(|| title(info, step));
-            let model = info
-                .and_then(|info| info.steps.iter().find(|known| known.name == step))
-                .map(Step::model_name)
-                .unwrap_or_default();
+            let known = info.and_then(|info| info.steps.iter().find(|known| known.name == step));
+            let model = known.map(Step::model_name).unwrap_or_default();
+            let is_a_guess = known.is_some_and(Step::is_a_guess);
             self.entries.push(Entry::Block(Block {
                 run: run.to_owned(),
                 step: step.to_owned(),
                 title,
                 model,
+                is_a_guess,
                 items: Vec::new(),
                 outcome: None,
             }));
@@ -337,6 +339,14 @@ impl Block {
             Span::styled("● ", theme.accent),
             Span::styled(title.clone(), BOLD),
             Span::styled(model, theme.dim),
+            Span::styled(
+                if self.is_a_guess {
+                    " · not evaluated"
+                } else {
+                    ""
+                },
+                theme.error,
+            ),
         ]));
         let calls: Vec<_> = self
             .items
@@ -447,6 +457,8 @@ mod tests {
             options: BTreeMap::new(),
             instructions: None,
             tools: Vec::new(),
+            instead: None,
+            score: None,
         };
         Update::Started {
             run: run.to_owned(),

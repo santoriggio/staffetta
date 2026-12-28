@@ -17,7 +17,7 @@ use staffetta_tools::Tool;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
-use crate::{Findings, Harness, RunInfo, Step, Update, starts_others};
+use crate::{Findings, Harness, RunInfo, Score, Step, Update, starts_others};
 
 /// How many runs go at the same time, if they cannot disturb each other.
 const TOGETHER: usize = 3;
@@ -86,6 +86,8 @@ pub struct EvalPlan {
     pub warnings: Vec<String>,
     /// Whether some tool could change the project.
     pub can_write: bool,
+    /// Whether no case was left out.
+    every_case: bool,
 }
 
 impl EvalPlan {
@@ -164,7 +166,8 @@ impl Harness {
             }));
         }
         let folder = self.project.evals_folder(agent);
-        let names = if cases.is_empty() {
+        let every_case = cases.is_empty();
+        let names = if every_case {
             self.cases(agent).map_err(|e| one(e.to_string()))?
         } else {
             cases
@@ -190,8 +193,10 @@ impl Harness {
             if ready.iter().any(|(known, _)| *known == variant) {
                 continue;
             }
-            let steps = version::load(&self.project, agent, variant.version)
-                .and_then(|agent| self.steps(&agent));
+            let steps = match version::load(&self.project, agent, variant.version) {
+                Ok(agent) => self.steps(&agent).await,
+                Err(problems) => Err(problems),
+            };
             let mut steps = match steps {
                 Ok(steps) => steps,
                 Err(found) => {
@@ -205,8 +210,13 @@ impl Harness {
                     step.model.clone_from(model);
                     // They belong to the model it had.
                     step.options.clear();
+                    step.instead = None;
                 }
                 step.options.extend(variant.options.clone());
+                if let Some(reason) = &step.instead {
+                    let (name, model) = (&step.name, step.model_name());
+                    warnings.push(format!("{variant}: {name} runs on {model}: {reason}"));
+                }
             }
             let found: Findings = self.check(&steps).await;
             let named = |text: String| format!("{variant}: {text}");
@@ -229,6 +239,7 @@ impl Harness {
             times: times.max(1),
             warnings,
             can_write,
+            every_case,
         })
     }
 
@@ -282,7 +293,7 @@ impl Harness {
                 done.extend(cell.clone().ok());
                 let _ = sender.send(cell).await;
             }
-            if let Err(error) = harness.write_results(&plan, &done) {
+            if let Err(error) = harness.write_results(&plan, &done).await {
                 let error = format!("cannot write the results: {error}");
                 let _ = sender.send(Err(error)).await;
             }
@@ -334,7 +345,7 @@ impl Harness {
         cell
     }
 
-    fn write_results(&self, plan: &EvalPlan, cells: &[Cell]) -> std::io::Result<()> {
+    async fn write_results(&self, plan: &EvalPlan, cells: &[Cell]) -> std::io::Result<()> {
         let folder = self.project.evals_folder(&plan.agent).join("results");
         fs::create_dir_all(&folder)?;
         let results = Results {
@@ -344,7 +355,25 @@ impl Harness {
             cells,
         };
         let file = folder.join(format!("{}.json", runlog::new_id()));
-        fs::write(file, serde_json::to_vec_pretty(&results)?)
+        fs::write(file, serde_json::to_vec_pretty(&results)?)?;
+        if !plan.every_case {
+            // A part says little of the whole.
+            return Ok(());
+        }
+        let mut scores = Vec::new();
+        for (variant, steps) in &plan.variants {
+            let name = variant.to_string();
+            let cells = cells.iter().filter(|cell| cell.variant == name);
+            let score = Score {
+                passed: cells.clone().filter(|cell| cell.passed()).count(),
+                total: cells.clone().count(),
+            };
+            // Nothing was tried if it could not start.
+            if score.total > 0 && cells.into_iter().all(|cell| cell.run.is_some()) {
+                scores.push((&steps[..], score));
+            }
+        }
+        self.record(&plan.agent, &scores).await
     }
 }
 

@@ -18,6 +18,9 @@ pub struct Args {
     /// Root of the project
     #[arg(long)]
     pub project: PathBuf,
+    /// The user's own folder
+    #[arg(long)]
+    pub personal: Option<PathBuf>,
     /// Where to ask for other agents and flows
     #[arg(long)]
     desk: Option<PathBuf>,
@@ -33,7 +36,7 @@ pub fn serve(harness: &Harness, args: Args) -> Result<()> {
             Err(_) => custom.push(user_tool(harness, name)?),
         }
     }
-    let mut toolbox = Toolbox::new(project.root(), &project.knowledge_folder(), tools)
+    let mut toolbox = Toolbox::new(project.root(), &project.knowledge_folders(), tools)
         .context("cannot open the project")?
         .with_custom(custom);
     if let Some(desk) = args.desk {
@@ -76,9 +79,9 @@ impl Host for MainProcess {
         if work == Work::Flow {
             let names = self.harness.flows().unwrap_or_default().into_iter();
             return names
-                .filter_map(|name| {
-                    let flow = self.harness.flow(&name).ok()?;
-                    Some((name, flow.description))
+                .filter_map(|found| {
+                    let flow = self.harness.flow(&found.name).ok()?;
+                    Some((found.name, flow.description))
                 })
                 .collect();
         }
@@ -86,10 +89,10 @@ impl Host for MainProcess {
             .agents()
             .unwrap_or_default()
             .into_iter()
-            .filter(|name| name != ORCHESTRATOR)
-            .filter_map(|name| {
-                let agent = self.harness.agent(&name).ok()?;
-                Some((name, agent.description))
+            .filter(|found| found.name != ORCHESTRATOR)
+            .filter_map(|found| {
+                let agent = self.harness.agent(&found.name).ok()?;
+                Some((found.name, agent.description))
             })
             .collect()
     }

@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use similar::TextDiff;
 
 use crate::agent::{self, Agent, Problems};
-use crate::project::{Project, is_valid_name};
+use crate::project::{Kind, Project, is_valid_name};
 
 /// The files of an agent, by name.
 type Files = BTreeMap<String, Vec<u8>>;
 
 /// Numbers of the saved versions, in order.
 pub fn list(project: &Project, agent: &str) -> io::Result<Vec<u32>> {
-    let entries = match fs::read_dir(project.versions_folder().join(agent)) {
+    let entries = match fs::read_dir(project.versions_folder(agent)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         other => other?,
     };
@@ -35,10 +35,10 @@ pub fn list(project: &Project, agent: &str) -> io::Result<Vec<u32>> {
 /// Loads an agent as it was in a version, or as it is now.
 pub fn load(project: &Project, agent: &str, version: Option<u32>) -> Result<Agent, Problems> {
     let Some(version) = version else {
-        return agent::load(&project.agents_folder(), agent);
+        return agent::load(&project.folder_of(Kind::Agent, agent), agent);
     };
     folder(project, agent, Some(version)).map_err(|error| vec![error])?;
-    let folder = project.versions_folder().join(agent);
+    let folder = project.versions_folder(agent);
     let mut loaded = agent::load(&folder, &version.to_string())?;
     agent.clone_into(&mut loaded.name);
     Ok(loaded)
@@ -55,7 +55,7 @@ pub fn save(project: &Project, agent: &str) -> Result<(u32, bool), String> {
         return Ok((last, false));
     }
     let number = last.unwrap_or(0) + 1;
-    let target = project.versions_folder().join(agent);
+    let target = project.versions_folder(agent);
     write(&target.join(number.to_string()), &now)?;
     Ok((number, true))
 }
@@ -112,14 +112,11 @@ fn folder(project: &Project, agent: &str, version: Option<u32>) -> Result<PathBu
     }
     let (folder, missing) = match version {
         None => (
-            project.agents_folder().join(agent),
+            project.folder_of(Kind::Agent, agent).join(agent),
             format!("there is no agent \"{agent}\""),
         ),
         Some(number) => (
-            project
-                .versions_folder()
-                .join(agent)
-                .join(number.to_string()),
+            project.versions_folder(agent).join(number.to_string()),
             format!("{agent} has no version {number}"),
         ),
     };
@@ -165,7 +162,7 @@ mod tests {
     #[test]
     fn versions_are_saved_compared_and_restored() {
         let dir = tempfile::tempdir().unwrap();
-        let project = Project::init(dir.path()).unwrap();
+        let project = Project::init(dir.path(), None).unwrap();
         agent::create(&project.agents_folder(), "a").unwrap();
         let folder = project.agents_folder().join("a");
         let prompt = folder.join("1-start.md");

@@ -11,7 +11,7 @@ mod workspace;
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::de::DeserializeOwned;
@@ -132,13 +132,14 @@ impl FromStr for Tool {
 pub struct Toolbox {
     tools: Vec<Tool>,
     project: Workspace,
-    notes: Workspace,
+    /// The first folder wins over the others.
+    notes: Vec<Workspace>,
     host: Option<Box<dyn Host>>,
     custom: Vec<Custom>,
 }
 
 impl Toolbox {
-    pub fn new(project: &Path, notes: &Path, tools: Vec<Tool>) -> io::Result<Self> {
+    pub fn new(project: &Path, notes: &[PathBuf], tools: Vec<Tool>) -> io::Result<Self> {
         Ok(Self {
             tools,
             project: Workspace::project(project)?,

@@ -147,7 +147,7 @@ impl Adapter for ClaudeCode {
                 while let Ok(Some(line)) = process.next_line().await {
                     let message: Value = serde_json::from_str(&line).unwrap_or_default();
                     if message["type"] == "control_response" {
-                        return Some(message["response"]["response"]["models"].clone());
+                        return Some(message["response"]["response"].clone());
                     }
                 }
                 None
@@ -155,8 +155,12 @@ impl Adapter for ClaudeCode {
             .await;
             let _ = process.stop().await;
             let reason = match answer {
-                Ok(Some(models)) if models.is_array() => {
-                    return Ok(array(&models).filter_map(model).collect());
+                // It lists models to anybody, but runs none of them.
+                Ok(Some(answer)) if is_signed_out(&answer["account"]) => {
+                    "nobody is signed in. Run `claude auth login`".to_owned()
+                }
+                Ok(Some(answer)) if answer["models"].is_array() => {
+                    return Ok(array(&answer["models"]).filter_map(model).collect());
                 }
                 Ok(Some(_)) => "it sent no model list".to_owned(),
                 Ok(None) => format!("it quit. {}", process.stderr_tail().await),
@@ -479,6 +483,14 @@ fn content_text(content: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
     }
+}
+
+/// Other providers, such as a company's own cloud, sign in elsewhere.
+fn is_signed_out(account: &Value) -> bool {
+    let missing = |name: &str| matches!(account[name].as_str(), None | Some("none"));
+    account["tokenSource"] == "none"
+        && missing("apiKeySource")
+        && account["apiProvider"] == "firstParty"
 }
 
 #[cfg(test)]

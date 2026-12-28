@@ -9,8 +9,8 @@ use staffetta_core::adapter::Event;
 use staffetta_core::agent::{Agent, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
 use staffetta_core::flow::Flow;
-use staffetta_core::project::ORCHESTRATOR;
-use staffetta_runner::{Cell, Update, Variant};
+use staffetta_core::project::{Found, ORCHESTRATOR};
+use staffetta_runner::{Cell, Scores, Update, Variant};
 
 use crate::chat::Chat;
 use crate::evals::{Eval, State, Wish};
@@ -85,12 +85,16 @@ pub type Listed<T> = (String, Result<T, Vec<String>>);
 #[derive(Debug, Default)]
 pub struct Flows {
     pub list: Vec<Listed<Flow>>,
+    pub origins: HashMap<String, Found>,
     pub selected: usize,
 }
 
 #[derive(Debug, Default)]
 pub struct Agents {
     pub list: Vec<Listed<Agent>>,
+    pub origins: HashMap<String, Found>,
+    /// The models of each prompt and how they did, for the valid ones.
+    pub scores: HashMap<String, Scores>,
     pub selected: usize,
     /// The name being typed for a new agent.
     pub new_name: Option<Input>,
@@ -122,6 +126,7 @@ pub struct App {
     systems: Vec<String>,
     pub agents: Agents,
     flows: Vec<Listed<Flow>>,
+    pub flow_origins: HashMap<String, Found>,
     /// The last version of each agent, and whether it has changed since.
     pub versions: HashMap<String, (u32, bool)>,
     pub eval: Option<Eval>,
@@ -152,6 +157,7 @@ impl App {
             systems,
             agents: Agents::default(),
             flows: Vec::new(),
+            flow_origins: HashMap::new(),
             versions: HashMap::new(),
             eval: None,
             chat: Chat::default(),
@@ -297,9 +303,11 @@ impl App {
         self.screen = self.behind.pop().unwrap_or(Screen::Chat);
     }
 
-    /// The model was written to the file.
-    pub fn saved(&mut self, result: Result<String, String>) {
+    /// The models were written to the file. The picker stays open after an
+    /// alternative, because more may follow.
+    pub fn saved(&mut self, result: Result<String, String>, done: bool) {
         match result {
+            Ok(_) if !done => {}
             Ok(note) => {
                 self.back();
                 self.chat.note(note);
@@ -477,7 +485,11 @@ impl App {
             }
             "/flows" => {
                 let list = self.flows.clone();
-                self.open(Screen::Flows(Flows { list, selected: 0 }));
+                self.open(Screen::Flows(Flows {
+                    list,
+                    origins: self.flow_origins.clone(),
+                    selected: 0,
+                }));
             }
             "/flow" => {
                 let flow = words.next().unwrap_or_default().to_owned();
@@ -748,8 +760,8 @@ impl App {
             .prompts
             .iter()
             .map(|prompt| {
-                let model = prompt.model.as_ref();
-                model.map_or("default".to_owned(), ToString::to_string)
+                let first = prompt.models.first();
+                first.map_or("default".to_owned(), |model| model.choice.to_string())
             })
             .collect();
         models.dedup();
@@ -772,15 +784,14 @@ impl App {
 fn agent_text(agent: &Agent) -> String {
     let mut text = format!("{}\n", agent.description);
     for prompt in &agent.prompts {
-        let model = prompt.model.as_ref();
-        let model = model.map_or("default model".to_owned(), ToString::to_string);
-        let options: String = prompt
-            .options
-            .iter()
-            .map(|(name, value)| format!("  {name}={value}"))
-            .collect();
+        let models: Vec<_> = prompt.models.iter().map(|m| format!("`{m}`")).collect();
+        let models = if models.is_empty() {
+            "`default model`".to_owned()
+        } else {
+            models.join(", or ")
+        };
         text.push_str(&format!(
-            "\n# {}\n`{model}{options}`\n\n{}\n",
+            "\n# {}\n{models}\n\n{}\n",
             prompt.name, prompt.text
         ));
     }

@@ -86,14 +86,16 @@ pub async fn prompt(harness: &Harness, args: PromptArgs) -> Result<ExitCode> {
         options: args.options.into_iter().collect(),
         instructions,
         tools: args.tools,
+        instead: None,
+        score: None,
     };
     start(harness, None, args.prompt, vec![step]).await
 }
 
 pub async fn agent(harness: &Harness, args: AgentArgs) -> Result<ExitCode> {
     let mut steps = harness
-        .agent(&args.agent)
-        .and_then(|agent| harness.steps(&agent))
+        .agent_steps(&args.agent)
+        .await
         .map_err(|problems| Error::msg(problems.join("\n")))?;
     if let Some(only) = args.only {
         let known: Vec<_> = steps.iter().map(|step| step.name.clone()).collect();
@@ -211,7 +213,12 @@ async fn follow(mut live: Live, interactive: bool) -> Result<Outcome> {
         if (info.steps.len() > 1 || runs.len() > 1) && shown != now {
             if let Some(step) = position.map(|at| &info.steps[at]) {
                 let agent = info.agent.as_deref().unwrap_or_default();
-                eprintln!("\n{agent} {}  {}", step.name, step.model_name());
+                let mark = if step.is_a_guess() {
+                    ", not evaluated"
+                } else {
+                    ""
+                };
+                eprintln!("\n{agent} {}  {}{}", step.name, step.model_name(), mark);
             }
             shown = now;
         }

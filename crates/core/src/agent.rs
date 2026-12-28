@@ -45,9 +45,8 @@ pub struct Agent {
 pub struct Prompt {
     /// The name of its file without the extension, such as `1-search`.
     pub name: String,
-    /// `None` uses the default system.
-    pub model: Option<ModelChoice>,
-    pub options: BTreeMap<String, String>,
+    /// The models it was made for, best first. Empty uses the default system.
+    pub models: Vec<ModelUse>,
     /// Tools for this prompt only, such as the built-in ones of its CLI.
     pub tools: Vec<String>,
     pub text: String,
@@ -88,6 +87,40 @@ impl fmt::Display for ModelChoice {
     }
 }
 
+/// A model with its options, written `claude/opus+effort=high`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelUse {
+    pub choice: ModelChoice,
+    pub options: BTreeMap<String, String>,
+}
+
+impl FromStr for ModelUse {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let mut parts = text.split('+');
+        let choice = parts.next().unwrap_or_default().parse()?;
+        let options = parts
+            .map(|part| match part.split_once('=') {
+                Some((name, value)) if !name.is_empty() && !value.is_empty() => {
+                    Ok((name.to_owned(), value.to_owned()))
+                }
+                _ => Err(format!("\"{part}\" is not in the form option=value")),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { choice, options })
+    }
+}
+
+impl fmt::Display for ModelUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.choice)?;
+        self.options
+            .iter()
+            .try_for_each(|(name, value)| write!(f, "+{name}={value}"))
+    }
+}
+
 /// Everything wrong with an agent, so that it can be fixed in one go.
 pub type Problems = Vec<String>;
 
@@ -104,7 +137,10 @@ struct AgentFile {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    /// Short for one model, with its options below.
     model: Option<String>,
+    #[serde(default)]
+    models: Vec<String>,
     #[serde(default)]
     options: BTreeMap<String, toml::Value>,
     #[serde(default)]
@@ -223,10 +259,31 @@ fn parse_prompt(name: &str, text: &str) -> Result<Prompt, String> {
         };
         options.insert(option, value);
     }
+    let mut models = settings
+        .models
+        .iter()
+        .map(|text| text.parse())
+        .collect::<Result<Vec<ModelUse>, _>>()?;
+    match settings.model {
+        Some(_) if !models.is_empty() => {
+            return Err("write either model or models, not both".to_owned());
+        }
+        Some(model) => {
+            let mut model: ModelUse = model.parse()?;
+            model.options.extend(options);
+            models.push(model);
+        }
+        None if !options.is_empty() => {
+            return Err(
+                "options need a model. With models, write them as \"claude/opus+effort=high\""
+                    .to_owned(),
+            );
+        }
+        None => {}
+    }
     Ok(Prompt {
         name: name.to_owned(),
-        model: settings.model.map(|text| text.parse()).transpose()?,
-        options,
+        models,
         tools: settings.tools,
         text: body.trim().to_owned(),
     })
@@ -249,14 +306,12 @@ fn split_settings(text: &str) -> Result<(&str, &str), String> {
     Err(format!("the settings are not closed by {FENCE}"))
 }
 
-/// Writes the model and options of one prompt, leaving the rest of its file as
-/// it is.
-pub fn set_model(
+/// Writes the models of one prompt, leaving the rest of its file as it is.
+pub fn set_models(
     agents_folder: &Path,
     agent: &str,
     prompt: &str,
-    choice: &ModelChoice,
-    options: &BTreeMap<String, String>,
+    models: &[ModelUse],
 ) -> Result<(), String> {
     let path = agents_folder.join(agent).join(format!("{prompt}.md"));
     let explain = |error: io::Error| format!("{}: {error}", path.display());
@@ -265,12 +320,22 @@ pub fn set_model(
     let mut settings: toml_edit::DocumentMut = settings
         .parse()
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    settings["model"] = toml_edit::value(choice.to_string());
-    if options.is_empty() {
-        settings.remove("options");
+    if let [model] = models {
+        settings.remove("models");
+        settings["model"] = toml_edit::value(model.choice.to_string());
     } else {
-        let table: toml_edit::InlineTable = options.iter().collect();
-        settings["options"] = toml_edit::value(table);
+        settings.remove("model");
+        let list: toml_edit::Array = models.iter().map(ToString::to_string).collect();
+        settings["models"] = toml_edit::value(list);
+    }
+    match models {
+        [model] if !model.options.is_empty() => {
+            let table: toml_edit::InlineTable = model.options.iter().collect();
+            settings["options"] = toml_edit::value(table);
+        }
+        _ => {
+            settings.remove("options");
+        }
     }
     // Written aside first, so that a crash cannot leave half a prompt.
     let new = path.with_extension("md.new");
@@ -330,12 +395,13 @@ mod tests {
             panic!("{agent:?}");
         };
         assert_eq!(select.name, "2-select");
-        assert_eq!(select.model.as_ref().unwrap().to_string(), "claude/opus");
-        assert_eq!(select.options["effort"], "high");
-        assert_eq!(select.options["fast"], "true");
+        assert_eq!(select.models.len(), 1);
+        assert_eq!(select.models[0].choice.to_string(), "claude/opus");
+        assert_eq!(select.models[0].options["effort"], "high");
+        assert_eq!(select.models[0].options["fast"], "true");
         assert_eq!(select.tools, ["Bash"]);
         assert_eq!(select.text, "Select.");
-        assert_eq!((last.name.as_str(), &last.model), ("10-last", &None));
+        assert_eq!((last.name.as_str(), last.models.len()), ("10-last", 0));
     }
 
     #[test]
@@ -369,28 +435,42 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_model_keeps_the_rest() {
+    fn changing_the_models_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         create(dir.path(), "new").unwrap();
         assert!(create(dir.path(), "new").is_err());
         let file = dir.path().join("new/1-start.md");
-        let choice = "cursor/fast".parse().unwrap();
-        let options = BTreeMap::from([("effort".to_owned(), "low".to_owned())]);
-        set_model(dir.path(), "new", "1-start", &choice, &options).unwrap();
-        let prompt = &load(dir.path(), "new").unwrap().prompts[0];
-        assert_eq!(prompt.model.as_ref(), Some(&choice));
-        assert_eq!(prompt.options, options);
+        let set = |models: &[&str]| {
+            let models: Vec<ModelUse> = models.iter().map(|m| m.parse().unwrap()).collect();
+            set_models(dir.path(), "new", "1-start", &models).unwrap();
+            assert_eq!(load(dir.path(), "new").unwrap().prompts[0].models, models);
+        };
+        set(&["cursor/fast+effort=low"]);
+        set(&["cursor/fast", "claude/opus+effort=high"]);
+        set(&["cursor/fast+effort=low"]);
 
         fs::write(
             &file,
-            "+++\n# why\ntools = [\"Bash\"]\noptions = { a = 1 }\n+++\nBody.\n\nEnd\n",
+            "+++\n# why\ntools = [\"Bash\"]\nmodel = \"x\"\noptions = { a = 1 }\n+++\nBody.\n\nEnd\n",
         )
         .unwrap();
-        set_model(dir.path(), "new", "1-start", &choice, &BTreeMap::new()).unwrap();
+        set(&["cursor/fast"]);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "+++\n# why\ntools = [\"Bash\"]\nmodel = \"cursor/fast\"\n+++\nBody.\n\nEnd\n"
         );
+    }
+
+    #[test]
+    fn options_belong_to_a_model() {
+        for settings in [
+            "models = [\"claude/opus\"]\noptions = { effort = \"low\" }",
+            "model = \"claude\"\nmodels = [\"cursor\"]",
+            "models = [\"claude/opus+high\"]",
+        ] {
+            let prompt = format!("+++\n{settings}\n+++\nA");
+            assert!(agent(&[FILE, ("1-a.md", &prompt)]).is_err(), "{settings}");
+        }
     }
 
     #[test]

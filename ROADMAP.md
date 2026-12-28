@@ -96,11 +96,18 @@ Linux and Windows.
 - [x] 9.3 Compare versions, models, options or systems with `/eval`
 - [x] 9.4 Inspect: what an agent received and did, tokens and time
 
-## Epic 10: Windows and Linux
+## Epic 10: Shared configuration
 
-- [ ] 10.1 Manual test of every screen and flow on both
-- [ ] 10.2 Fix differences in terminals, paths and process handling
-- [ ] 10.3 Installable builds for the three systems
+- [x] 10.1 A personal folder next to the one of the project, which wins
+- [x] 10.2 Several models for each prompt, best first
+- [x] 10.3 Evals that count for one prompt on one model
+- [x] 10.4 Fall back to another model, and say when it is not evaluated
+
+## Epic 11: Windows and Linux
+
+- [ ] 11.1 Manual test of every screen and flow on both
+- [ ] 11.2 Fix differences in terminals, paths and process handling
+- [ ] 11.3 Installable builds for the three systems
 
 ## Later
 

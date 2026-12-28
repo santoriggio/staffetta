@@ -28,7 +28,12 @@ impl Project {
 
     fn talk(&self, tools: &[Tool], messages: &[Value]) -> Vec<Value> {
         let notes = self.root().join(".staffetta/knowledge");
-        let toolbox = Toolbox::new(&self.root(), &notes, tools.to_vec()).unwrap();
+        let toolbox = Toolbox::new(
+            &self.root(),
+            &[notes, self.dir.path().join("mine")],
+            tools.to_vec(),
+        )
+        .unwrap();
         let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
         let mut output = Vec::new();
         server::serve(&toolbox, input.as_bytes(), &mut output).unwrap();
@@ -228,7 +233,7 @@ fn knowledge_lists_reads_and_searches_notes() {
 
 #[test]
 fn a_missing_project_is_an_error() {
-    assert!(Toolbox::new(Path::new("/no/such/folder"), Path::new("x"), vec![]).is_err());
+    assert!(Toolbox::new(Path::new("/no/such/folder"), &[], vec![]).is_err());
 }
 
 struct Echo;
@@ -246,7 +251,7 @@ impl Host for Echo {
 #[test]
 fn run_agent_names_the_agents_and_passes_the_request() {
     let dir = tempfile::tempdir().unwrap();
-    let toolbox = Toolbox::new(dir.path(), dir.path(), vec![Tool::RunAgent])
+    let toolbox = Toolbox::new(dir.path(), &[], vec![Tool::RunAgent])
         .unwrap()
         .with_host(Echo);
     let call = |agent: &str| {
@@ -267,7 +272,7 @@ fn run_agent_names_the_agents_and_passes_the_request() {
 #[test]
 fn tools_of_the_user_are_offered_like_the_others() {
     let dir = tempfile::tempdir().unwrap();
-    let toolbox = Toolbox::new(dir.path(), dir.path(), vec![])
+    let toolbox = Toolbox::new(dir.path(), &[], vec![])
         .unwrap()
         .with_custom(vec![Custom {
             name: "issues".to_owned(),
@@ -289,4 +294,29 @@ fn tools_of_the_user_are_offered_like_the_others() {
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("Finds issues"), "{output}");
     assert!(output.contains(r#"got {\"a\":1}"#), "{output}");
+}
+
+#[test]
+fn a_note_of_the_project_hides_a_personal_one() {
+    let project = Project::new(&[
+        (".staffetta/knowledge/dates.md", "# Use UTC"),
+        ("../mine/dates.md", "# Use local time"),
+        ("../mine/style.md", "# Be brief about time"),
+    ]);
+    let list = project.try_call("knowledge", json!({})).unwrap();
+    assert_eq!(list, "dates.md: Use UTC\nstyle.md: Be brief about time");
+    let read = |note: &str| {
+        project
+            .try_call("knowledge", json!({ "note": note }))
+            .unwrap()
+    };
+    assert!(read("dates.md").contains("UTC"));
+    assert!(read("style.md").contains("brief"));
+    let found = project
+        .try_call("knowledge", json!({"search": "time"}))
+        .unwrap();
+    assert!(
+        found.contains("brief") && !found.contains("local"),
+        "{found}"
+    );
 }

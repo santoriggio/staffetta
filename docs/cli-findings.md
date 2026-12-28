@@ -22,6 +22,9 @@ without calling a model:
 
     {"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}
 
+It answers even if nobody is signed in. `account` then has `"tokenSource": "none"`,
+which is missing for who is signed in.
+
 The answer has `response.response.models`. Each entry carries `value` (what
 `--model` takes), `resolvedModel`, `displayName`, `description` and what it
 supports: `supportsEffort` with `supportedEffortLevels`, `supportsFastMode`,

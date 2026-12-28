@@ -8,22 +8,23 @@ mod eval;
 mod flow;
 mod inspect;
 mod live;
+mod models;
 mod run;
 
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use staffetta_adapters::adapter_for;
 use staffetta_core::adapter::{Adapter, ToolServer};
-use staffetta_core::agent::{self, Agent, Problems};
+use staffetta_core::agent::{self, Agent, ModelUse, Problems};
 use staffetta_core::catalog::{Catalog, CheckError, Model, ModelOption, Source};
 use staffetta_core::flow::{self as flow_file, Flow, Plan};
-use staffetta_core::project::{Project, System, list_files};
+use staffetta_core::project::{Found, Kind, Project, System};
 use staffetta_core::runlog::RunLog;
 use staffetta_core::tool::{self, UserTool};
 use staffetta_tools::{SERVER_NAME, Tool};
@@ -36,6 +37,7 @@ pub use desk::ask;
 pub use eval::{Cell, EvalPlan, Evaluation, Variant, totals};
 pub use inspect::{describe_usage, inspect};
 pub use live::{Live, Update};
+pub use models::{Score, Scores, describe_score};
 pub use run::StepEvent;
 
 /// One prompt, ready to run.
@@ -48,6 +50,34 @@ pub struct Step {
     /// `None` keeps the standard ones of the CLI.
     pub instructions: Option<String>,
     pub tools: Vec<String>,
+    /// Why the model is none of those the prompt lists, if so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<String>,
+    /// How the prompt did on this model. `None` if it was not evaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<Score>,
+}
+
+/// A step without its model.
+struct Draft {
+    name: String,
+    instructions: String,
+    tools: Vec<String>,
+}
+
+impl Draft {
+    fn on(&self, model: &ModelUse) -> Step {
+        Step {
+            name: self.name.clone(),
+            system: model.choice.system.clone(),
+            model: model.choice.model.clone(),
+            options: model.options.clone(),
+            instructions: Some(self.instructions.clone()),
+            tools: self.tools.clone(),
+            instead: None,
+            score: None,
+        }
+    }
 }
 
 impl Step {
@@ -57,6 +87,12 @@ impl Step {
             Some(model) => format!("{}/{model}", self.system),
             None => self.system.clone(),
         }
+    }
+
+    /// Whether nobody knows how the prompt does on this model, which is not
+    /// one of its own.
+    pub fn is_a_guess(&self) -> bool {
+        self.instead.is_some() && self.score.is_none()
     }
 }
 
@@ -132,25 +168,25 @@ impl Harness {
             .ok_or_else(|| format!("Staffetta cannot start \"{name}\" yet"))
     }
 
-    pub fn agents(&self) -> io::Result<Vec<String>> {
-        agent::list(&self.project.agents_folder())
+    pub fn agents(&self) -> io::Result<Vec<Found>> {
+        self.project.list(Kind::Agent)
     }
 
     pub fn agent(&self, name: &str) -> Result<Agent, Problems> {
-        agent::load(&self.project.agents_folder(), name)
+        agent::load(&self.project.folder_of(Kind::Agent, name), name)
     }
 
-    pub fn flows(&self) -> io::Result<Vec<String>> {
-        list_files(&self.project.flows_folder())
+    pub fn flows(&self) -> io::Result<Vec<Found>> {
+        self.project.list(Kind::Flow)
     }
 
     pub fn flow(&self, name: &str) -> Result<Flow, Problems> {
-        flow_file::load(&self.project.flows_folder(), name)
+        flow_file::load(&self.project.folder_of(Kind::Flow, name), name)
     }
 
-    /// Names of the tools the user wrote.
-    pub fn user_tools(&self) -> io::Result<Vec<String>> {
-        list_files(&self.project.tools_folder())
+    /// The tools the user wrote.
+    pub fn user_tools(&self) -> io::Result<Vec<Found>> {
+        self.project.list(Kind::Tool)
     }
 
     pub fn user_tool(&self, name: &str) -> Result<UserTool, Problems> {
@@ -159,15 +195,15 @@ impl Harness {
                 "Staffetta already has a tool \"{name}\": choose another name"
             )]);
         }
-        tool::load(&self.project.tools_folder(), name)
+        tool::load(&self.project.folder_of(Kind::Tool, name), name)
     }
 
-    /// Turns the prompts of an agent into steps, adding what they share.
-    pub fn steps(&self, agent: &Agent) -> Result<Vec<Step>, Problems> {
+    /// The prompts of an agent with what they share, before choosing a model.
+    fn drafts(&self, agent: &Agent) -> Result<Vec<Draft>, Problems> {
         let mut problems = Vec::new();
         let mut notes = String::new();
         for name in &agent.knowledge {
-            match read_note(&self.project.knowledge_folder(), name) {
+            match read_note(&self.project.knowledge_folders(), name) {
                 Ok(text) => {
                     let text = text.trim();
                     notes.push_str(&format!("\n\n<note name=\"{name}\">\n{text}\n</note>"));
@@ -175,38 +211,21 @@ impl Harness {
                 Err(problem) => problems.push(problem),
             }
         }
-        let default = self.project.config().default_system();
-        let mut steps = Vec::new();
-        for prompt in &agent.prompts {
-            let (system, model) = match (&prompt.model, default) {
-                (Some(choice), _) => (choice.system.clone(), choice.model.clone()),
-                (None, Some(default)) => (default.to_owned(), None),
-                (None, None) => {
-                    problems.push(format!(
-                        "{}: no model is given and there is no defaults.system",
-                        prompt.name
-                    ));
-                    continue;
-                }
-            };
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let drafts = agent.prompts.iter().map(|prompt| {
             let mut tools = agent.tools.clone();
             tools.extend(prompt.tools.iter().cloned());
             tools.sort_unstable();
             tools.dedup();
-            steps.push(Step {
+            Draft {
                 name: prompt.name.clone(),
-                system,
-                model,
-                options: prompt.options.clone(),
-                instructions: Some(format!("{}{notes}", prompt.text)),
+                instructions: format!("{}{notes}", prompt.text),
                 tools,
-            });
-        }
-        if problems.is_empty() {
-            Ok(steps)
-        } else {
-            Err(problems)
-        }
+            }
+        });
+        Ok(drafts.collect())
     }
 
     /// The models a system offers.
@@ -285,6 +304,11 @@ impl Harness {
         found
     }
 
+    /// The steps of an agent, ready to run.
+    pub async fn agent_steps(&self, name: &str) -> Result<Vec<Step>, Problems> {
+        self.steps(&self.agent(name)?).await
+    }
+
     /// Checks a flow and the agents in its list. A program is not run, so what
     /// it would ask for is unknown.
     pub async fn check_flow(&self, flow: &Flow) -> Findings {
@@ -296,7 +320,7 @@ impl Harness {
         agents.sort_unstable();
         agents.dedup();
         for name in agents {
-            let checked = match self.agent(name).and_then(|agent| self.steps(&agent)) {
+            let checked = match self.agent_steps(name).await {
                 Ok(steps) => self.check(&steps).await,
                 Err(problems) => Findings {
                     problems,
@@ -353,10 +377,16 @@ impl Harness {
                 step.tools.retain(|tool| !starts_others(tool));
             }
         }
-        let Findings { problems, warnings } = self.check(&info.steps).await;
+        let Findings {
+            problems,
+            mut warnings,
+        } = self.check(&info.steps).await;
         if !problems.is_empty() {
             return Err(StartError::Problems(problems));
         }
+        let agent = info.agent.as_deref();
+        let notices = info.steps.iter().filter_map(|s| models::notice(agent, s));
+        warnings.extend(notices);
         let log = RunLog::create(&self.project.runs_folder(), &info)?;
         let mut tools = info.steps.iter().flat_map(|step| &step.tools);
         let desk = if tools.any(|tool| starts_others(tool)) {
@@ -398,6 +428,9 @@ impl Harness {
             .map(str::to_owned)
             .to_vec();
         args.extend(["--project".to_owned(), text(self.project.root())?]);
+        if let Some(folder) = self.project.personal() {
+            args.extend(["--personal".to_owned(), text(folder)?]);
+        }
         if tools.iter().any(|tool| starts_others(tool)) {
             args.extend(["--desk".to_owned(), text(&desk::address_file(run_folder))?]);
         }
@@ -412,10 +445,9 @@ impl Harness {
     /// and the CLI's own.
     fn split_tools(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
         let users = self.user_tools().unwrap_or_default();
-        names
-            .iter()
-            .cloned()
-            .partition(|name| name.parse::<Tool>().is_ok() || users.contains(name))
+        names.iter().cloned().partition(|name| {
+            name.parse::<Tool>().is_ok() || users.iter().any(|tool| tool.name == *name)
+        })
     }
 }
 
@@ -423,17 +455,20 @@ fn starts_others(tool: &str) -> bool {
     matches!(tool.parse(), Ok(Tool::RunAgent | Tool::RunFlow))
 }
 
-/// The extension can be left out.
-fn read_note(folder: &Path, name: &str) -> Result<String, String> {
+/// The extension can be left out. The first folder wins.
+fn read_note(folders: &[PathBuf], name: &str) -> Result<String, String> {
     let inside = Path::new(name)
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
     if !inside {
         return Err(format!("\"{name}\" is not the name of a note"));
     }
-    fs::read_to_string(folder.join(name))
-        .or_else(|_| fs::read_to_string(folder.join(format!("{name}.md"))))
-        .map_err(|_| format!("there is no note \"{name}\" in {}", folder.display()))
+    let mut files = folders
+        .iter()
+        .flat_map(|folder| [folder.join(name), folder.join(format!("{name}.md"))]);
+    files
+        .find_map(|file| fs::read_to_string(file).ok())
+        .ok_or_else(|| format!("there is no note \"{name}\" in {}", folders[0].display()))
 }
 
 #[cfg(test)]
@@ -442,17 +477,18 @@ mod tests {
 
     fn harness(files: &[(&str, &str)]) -> (tempfile::TempDir, Harness) {
         let dir = tempfile::tempdir().unwrap();
-        let project = Project::init(dir.path()).unwrap();
+        let project = Project::init(dir.path(), None).unwrap();
         for (name, text) in files {
             let path = project.folder().join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+        let project = Project::open(project.root(), None).unwrap();
         (dir, Harness::new(project))
     }
 
-    #[test]
-    fn steps_share_tools_and_knowledge() {
+    #[tokio::test]
+    async fn steps_share_tools_and_knowledge() {
         let (_dir, harness) = harness(&[
             (
                 "agents/a/agent.toml",
@@ -464,8 +500,14 @@ mod tests {
                 "+++\nmodel = \"cursor/fast\"\ntools = [\"edit\", \"search\"]\n+++\nTwo.",
             ),
             ("knowledge/dates.md", "Use UTC.\n"),
+            (
+                "staffetta.toml",
+                "[systems.claude]\ntype = \"claude-code\"\ncommand = \"no-such-cli\"\n\
+                 [systems.cursor]\ntype = \"cursor-agent\"\ncommand = \"no-such-cli\"\n\
+                 [defaults]\nsystem = \"claude\"\n",
+            ),
         ]);
-        let steps = harness.steps(&harness.agent("a").unwrap()).unwrap();
+        let steps = harness.agent_steps("a").await.unwrap();
         let note = "\n\n<note name=\"dates\">\nUse UTC.\n</note>";
         assert_eq!(steps[0].system, "claude");
         assert_eq!(steps[0].instructions, Some(format!("One.{note}")));
@@ -475,8 +517,8 @@ mod tests {
         assert_eq!(steps[1].tools, ["edit", "search"]);
     }
 
-    #[test]
-    fn missing_notes_are_a_problem() {
+    #[tokio::test]
+    async fn missing_notes_are_a_problem() {
         let (_dir, harness) = harness(&[
             (
                 "agents/a/agent.toml",
@@ -484,7 +526,7 @@ mod tests {
             ),
             ("agents/a/1-one.md", "One."),
         ]);
-        let problems = harness.steps(&harness.agent("a").unwrap()).unwrap_err();
+        let problems = harness.agent_steps("a").await.unwrap_err();
         assert_eq!(problems.len(), 2, "{problems:?}");
     }
 
@@ -498,6 +540,8 @@ mod tests {
             options: BTreeMap::new(),
             instructions: None,
             tools: Vec::new(),
+            instead: None,
+            score: None,
         };
         assert_eq!(harness.check(&[step("claude")]).await, Findings::default());
         let info = RunInfo {

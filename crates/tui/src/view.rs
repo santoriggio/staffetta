@@ -6,8 +6,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 
+use staffetta_core::agent::ModelUse;
 use staffetta_core::flow::Plan;
-use staffetta_runner::{describe_usage, totals};
+use staffetta_core::project::{Found, Level};
+use staffetta_runner::{describe_score, describe_usage, totals};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Flows, Reader, Screen};
@@ -241,7 +243,7 @@ fn draw_chat(app: &mut App, theme: &Theme, frame: &mut Frame, area: Rect) {
 fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
     let agents = &app.agents;
     let mut lines = vec![
-        Line::styled("Agents in this project", BOLD),
+        Line::styled("Agents", BOLD),
         Line::styled(
             format!("  {:<20}{:<36}{}", "name", "prompts · model", "version"),
             theme.dim,
@@ -255,7 +257,11 @@ fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
                     Some((number, false)) => format!("v{number}"),
                     Some((number, true)) => format!("v{number}, changed"),
                 };
-                format!("{name:<20}{:<36}{version}", App::models_of(agent))
+                let origin = match agents.origins.get(name) {
+                    Some(found) if found.level == Level::Personal => " · personal",
+                    _ => "",
+                };
+                format!("{name:<20}{:<36}{version}{origin}", App::models_of(agent))
             }
             Err(_) => format!("{name:<20}has problems"),
         };
@@ -275,7 +281,10 @@ fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
     } else if let Some((name, agent)) = agents.list.get(agents.selected) {
         details.push(Line::from(vec![
             Span::styled(name.clone(), BOLD),
-            Span::styled(format!("  .staffetta/agents/{name}/"), theme.dim),
+            Span::styled(
+                place(agents.origins.get(name), &format!("agents/{name}/")),
+                theme.dim,
+            ),
         ]));
         match agent {
             Err(problems) => {
@@ -293,10 +302,15 @@ fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
                 if !agent.knowledge.is_empty() {
                     details.push(pair("knowledge", agent.knowledge.join(", ")));
                 }
-                for prompt in &agent.prompts {
-                    let model = prompt.model.as_ref();
-                    let model = model.map_or("default".to_owned(), ToString::to_string);
-                    details.push(pair(&prompt.name, model));
+                let scores = agents.scores.get(name).into_iter().flatten();
+                for (prompt, models) in agent.prompts.iter().zip(scores) {
+                    for (at, (model, score)) in models.iter().enumerate() {
+                        let label = if at == 0 { &prompt.name } else { "" };
+                        let mut line = pair(label, model.to_string());
+                        let score = describe_score(*score);
+                        line.push_span(Span::styled(format!("  {score}"), theme.dim));
+                        details.push(line);
+                    }
                 }
             }
         }
@@ -319,8 +333,21 @@ fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
     draw_footer(keys, theme, frame, footer);
 }
 
+/// Where something is written, and whether that hides something else.
+fn place(found: Option<&Found>, file: &str) -> String {
+    match found {
+        Some(found) if found.level == Level::Personal => {
+            format!("  personal · {file}")
+        }
+        Some(found) if found.hides_personal => {
+            format!("  .staffetta/{file} · used instead of your personal one")
+        }
+        _ => format!("  .staffetta/{file}"),
+    }
+}
+
 fn draw_flows(flows: &Flows, theme: &Theme, frame: &mut Frame, area: Rect) {
-    let mut lines = vec![Line::styled("Flows in this project", BOLD)];
+    let mut lines = vec![Line::styled("Flows", BOLD)];
     if flows.list.is_empty() {
         let hint = "There are none yet. Write one in .staffetta/flows/: the README shows how.";
         lines.push(Line::styled(hint, theme.dim));
@@ -342,7 +369,10 @@ fn draw_flows(flows: &Flows, theme: &Theme, frame: &mut Frame, area: Rect) {
     if let Some((name, flow)) = flows.list.get(flows.selected) {
         details.push(Line::from(vec![
             Span::styled(name.clone(), BOLD),
-            Span::styled(format!("  .staffetta/flows/{name}.toml"), theme.dim),
+            Span::styled(
+                place(flows.origins.get(name), &format!("flows/{name}.toml")),
+                theme.dim,
+            ),
         ]));
         match flow {
             Err(problems) => {
@@ -497,7 +527,6 @@ fn draw_picker(picker: &Picker, theme: &Theme, frame: &mut Frame, area: Rect) {
     list.height = list.height.saturating_sub(2);
 
     let matching = picker.matching();
-    let current = picker.current();
     let mut lines = Vec::new();
     let mut selected_line = 0;
     let mut at = 0;
@@ -512,10 +541,15 @@ fn draw_picker(picker: &Picker, theme: &Theme, frame: &mut Frame, area: Rect) {
             Loaded::Ready(_) => {
                 let mut none = true;
                 for (_, model) in matching.iter().filter(|(name, _)| name == system) {
-                    let in_use = current.is_some_and(|current| {
-                        current.system == *system && current.model.as_deref() == Some(&model.id)
+                    let used = picker.models();
+                    let place = used.iter().position(|ModelUse { choice, .. }| {
+                        choice.system == *system && choice.model.as_deref() == Some(&model.id)
                     });
-                    let mark = if in_use { "  ✔" } else { "" };
+                    let mark = match place {
+                        None => String::new(),
+                        Some(_) if used.len() == 1 => "  ✔".to_owned(),
+                        Some(at) => format!("  ✔ {}", at + 1),
+                    };
                     let selected = at == picker.selected();
                     let mut line = choice(&format!("{:<26}", model.id), selected, theme);
                     line.push_span(Span::styled(format!("{}{mark}", model.name), theme.dim));
@@ -539,9 +573,9 @@ fn draw_picker(picker: &Picker, theme: &Theme, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(visible), list);
     frame.render_widget(Paragraph::new(options).block(boxed(theme.border)), detail);
     let keys = match (picker.option(), picker.has_more_prompts()) {
-        (Some(_), _) => "↑↓ select  ·  ←→ change  ·  enter confirm  ·  esc back to the models",
-        (None, true) => "↑↓ select  ·  enter choose  ·  tab next prompt  ·  esc cancel",
-        (None, false) => "↑↓ select  ·  enter choose  ·  esc cancel",
+        (Some(_), _) => "↑↓ select  ·  ←→ change  ·  enter confirm  ·  + alternative  ·  esc back",
+        (None, true) => "↑↓ select  ·  enter choose  ·  + alternative  ·  tab next prompt  ·  esc",
+        (None, false) => "↑↓ select  ·  enter choose  ·  + alternative  ·  esc close",
     };
     draw_footer(keys, theme, frame, footer);
 }

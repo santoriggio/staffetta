@@ -25,15 +25,14 @@ use crossterm::execute;
 use crossterm::terminal::supports_keyboard_enhancement;
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
-use staffetta_core::agent::{self, Agent, ModelChoice};
+use staffetta_core::agent::{self, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
-use staffetta_core::flow::Flow;
-use staffetta_core::project::ORCHESTRATOR;
+use staffetta_core::project::{Found, Kind, ORCHESTRATOR};
 use staffetta_core::version;
 use staffetta_runner::{Cell, EvalPlan, Evaluation, Harness, Live, RunInfo, inspect};
 use tokio::sync::mpsc;
 
-use app::{Action, App, Listed};
+use app::{Action, App};
 use evals::Eval;
 use picker::Request;
 use theme::Theme;
@@ -55,13 +54,8 @@ enum Message {
 pub async fn run(harness: Harness) -> Result<()> {
     let created = harness.project().ensure_orchestrator()?;
     let systems = harness.project().config().systems.keys().cloned().collect();
-    let mut app = App::new(
-        short_path(harness.project().root()),
-        systems,
-        list_agents(&harness),
-    );
-    app.set_flows(list_flows(&harness));
-    app.versions = list_versions(&harness);
+    let mut app = App::new(short_path(harness.project().root()), systems, Vec::new());
+    refresh(&mut app, &harness);
     if created {
         app.chat.note(format!(
             "Created .staffetta/agents/{ORCHESTRATOR}/: it is yours to edit."
@@ -118,9 +112,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                 None => {
                     live = None;
                     // Agents may have changed files, their own included.
-                    app.set_agents(list_agents(harness));
-                    app.set_flows(list_flows(harness));
-                    app.versions = list_versions(harness);
+                    refresh(&mut app, harness);
                     app.finished()
                 }
             },
@@ -129,6 +121,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                     Some(cell) => app.eval_cell(cell),
                     None => {
                         evaluation = None;
+                        refresh(&mut app, harness);
                         app.eval_finished();
                     }
                 }
@@ -241,7 +234,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                 app.versions = list_versions(harness);
             }
             Some(Action::LoadModels) => {
-                app.set_agents(list_agents(harness));
+                refresh(&mut app, harness);
                 for system in harness.project().config().systems.keys().cloned() {
                     let (harness, sender) = (harness.clone(), sender.clone());
                     tokio::spawn(async move {
@@ -252,7 +245,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
             }
             Some(Action::CreateAgent(name)) => {
                 let result = agent::create(&harness.project().agents_folder(), &name);
-                app.set_agents(list_agents(harness));
+                refresh(&mut app, harness);
                 app.created(&name, result);
             }
             Some(Action::Picker(Request::Close)) => {}
@@ -267,14 +260,15 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
             Some(Action::Picker(Request::Save {
                 agent,
                 prompt,
-                choice,
-                options,
+                models,
+                done,
             })) => {
-                let folder = harness.project().agents_folder();
-                let saved = agent::set_model(&folder, &agent, &prompt, &choice, &options);
-                app.set_agents(list_agents(harness));
-                app.versions = list_versions(harness);
-                app.saved(saved.map(|()| format!("{agent} {prompt} now uses {choice}.")));
+                let folder = harness.project().folder_of(Kind::Agent, &agent);
+                let saved = agent::set_models(&folder, &agent, &prompt, &models);
+                refresh(&mut app, harness);
+                let names: Vec<_> = models.iter().map(ToString::to_string).collect();
+                let note = format!("{agent} {prompt} now uses {}.", names.join(", or "));
+                app.saved(saved.map(|()| note), done);
             }
         }
     }
@@ -290,13 +284,13 @@ async fn next_update(live: &mut Option<Live>) -> Option<staffetta_runner::Update
 async fn start(harness: &Harness, request: String) -> Result<Live, String> {
     let problems =
         |problems: Vec<String>| format!("The orchestrator has problems:\n{}", problems.join("\n"));
-    let agent = harness.agent(ORCHESTRATOR).map_err(problems)?;
+    let steps = harness.agent_steps(ORCHESTRATOR).await;
     let info = RunInfo {
         agent: Some(ORCHESTRATOR.to_owned()),
         flow: None,
         parent: None,
         request,
-        steps: harness.steps(&agent).map_err(problems)?,
+        steps: steps.map_err(problems)?,
     };
     harness
         .launch(info)
@@ -333,36 +327,44 @@ fn describe_case(harness: &Harness, app: &App, case: &str) -> String {
     text
 }
 
+/// Reads again all that is in the `.staffetta` folders.
+fn refresh(app: &mut App, harness: &Harness) {
+    let found = harness.agents().unwrap_or_default();
+    let agents: Vec<_> = found
+        .iter()
+        .map(|found| (found.name.clone(), harness.agent(&found.name)))
+        .collect();
+    let valid = agents.iter().filter_map(|(_, agent)| agent.as_ref().ok());
+    app.agents.scores = valid
+        .filter_map(|agent| Some((agent.name.clone(), harness.scores(agent).ok()?)))
+        .collect();
+    app.set_agents(agents);
+    app.agents.origins = by_name(found);
+    app.versions = list_versions(harness);
+
+    let found = harness.flows().unwrap_or_default();
+    let flows = found.iter().map(|found| {
+        let flow = harness.flow(&found.name);
+        (found.name.clone(), flow)
+    });
+    app.set_flows(flows.collect());
+    app.flow_origins = by_name(found);
+}
+
+fn by_name(found: Vec<Found>) -> HashMap<String, Found> {
+    let named = found.into_iter().map(|found| (found.name.clone(), found));
+    named.collect()
+}
+
 /// The last version of each agent, and whether it has changed since.
 fn list_versions(harness: &Harness) -> HashMap<String, (u32, bool)> {
     let project = harness.project();
-    let names = harness.agents().unwrap_or_default().into_iter();
-    names
-        .filter_map(|name| {
+    let found = harness.agents().unwrap_or_default().into_iter();
+    found
+        .filter_map(|Found { name, .. }| {
             let last = version::list(project, &name).ok()?.pop()?;
             let changes = version::diff(project, &name, Some(last), None).ok()?;
             Some((name, (last, !changes.is_empty())))
-        })
-        .collect()
-}
-
-fn list_flows(harness: &Harness) -> Vec<Listed<Flow>> {
-    let names = harness.flows().unwrap_or_default().into_iter();
-    names
-        .map(|name| {
-            let flow = harness.flow(&name);
-            (name, flow)
-        })
-        .collect()
-}
-
-fn list_agents(harness: &Harness) -> Vec<Listed<Agent>> {
-    let names = harness.agents().unwrap_or_default();
-    names
-        .into_iter()
-        .map(|name| {
-            let agent = harness.agent(&name);
-            (name, agent)
         })
         .collect()
 }

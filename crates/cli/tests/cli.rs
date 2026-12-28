@@ -3,6 +3,8 @@ use assert_cmd::Command;
 fn staffetta(dir: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_staffetta"));
     command.current_dir(dir);
+    // The user's own folder must not change the tests.
+    command.env("STAFFETTA_HOME", dir.join("personal"));
     command
 }
 
@@ -62,4 +64,37 @@ fn check_reports_the_problems_of_every_agent() {
         .args(["try", "missing", "hello"])
         .assert()
         .failure();
+}
+
+#[test]
+fn personal_agents_are_there_in_every_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let init = ["init", "--personal"];
+    staffetta(dir.path()).args(init).assert().success();
+    staffetta(dir.path()).arg("init").assert().success();
+    for agents in ["personal/agents", ".staffetta/agents"] {
+        let agents = dir.path().join(agents);
+        for name in [
+            "both",
+            if agents.ends_with("personal/agents") {
+                "mine"
+            } else {
+                "ours"
+            },
+        ] {
+            std::fs::create_dir(agents.join(name)).unwrap();
+            std::fs::write(agents.join(name).join("agent.toml"), "description = \"A\"").unwrap();
+            std::fs::write(agents.join(name).join("1-a.md"), "Hello.").unwrap();
+        }
+    }
+    let output = staffetta(dir.path()).arg("check").assert().success();
+    let output = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    for expected in [
+        "agent both is valid (1 prompt), used instead of your personal one",
+        "agent mine is valid (1 prompt), personal",
+        "agent ours is valid (1 prompt)\n",
+        "not evaluated",
+    ] {
+        assert!(output.contains(expected), "{expected} not in {output}");
+    }
 }

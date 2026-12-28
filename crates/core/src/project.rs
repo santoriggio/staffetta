@@ -1,6 +1,7 @@
 //! The `.staffetta` folder at the root of a project.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -69,6 +70,11 @@ pub enum ProjectError {
     NotFound(PathBuf),
     #[error("{} already exists", .0.display())]
     AlreadyExists(PathBuf),
+    #[error(
+        "{} is for what is yours in every project\nRun `staffetta init --personal` to create it",
+        .0.display()
+    )]
+    Personal(PathBuf),
     #[error("cannot access {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
     #[error("{}: {source}", path.display())]
@@ -136,6 +142,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// Adds what is only in the user's own configuration.
+    fn complete(&mut self, personal: Config) {
+        for (name, system) in personal.systems {
+            self.systems.entry(name).or_insert(system);
+        }
+        if self.defaults.system.is_none() {
+            self.defaults.system = personal.defaults.system;
+        }
+    }
+
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         if self.systems.is_empty() {
@@ -174,6 +190,62 @@ impl Config {
             None => None,
         }
     }
+}
+
+impl Kind {
+    fn folder(self) -> &'static str {
+        match self {
+            Kind::Agent => "agents",
+            Kind::Flow => "flows",
+            Kind::Tool => "tools",
+        }
+    }
+}
+
+fn is_same(folder: &Path, personal: Option<&Path>) -> bool {
+    let personal = personal.and_then(|path| path.canonicalize().ok());
+    personal.is_some() && folder.canonicalize().ok() == personal
+}
+
+fn read_config(path: &Path) -> Result<Config, ProjectError> {
+    let text = fs::read_to_string(path).map_err(|source| ProjectError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    toml::from_str(&text).map_err(|source| ProjectError::Syntax {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
+}
+
+/// Creates the user's own folder. Refuses to touch an existing one.
+pub fn init_personal(folder: &Path) -> Result<(), ProjectError> {
+    create_folder(folder)
+}
+
+fn create_folder(folder: &Path) -> Result<(), ProjectError> {
+    let io = |path: &Path| {
+        let path = path.to_owned();
+        move |source| ProjectError::Io { path, source }
+    };
+    match fs::create_dir(folder) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(ProjectError::AlreadyExists(folder.to_owned()));
+        }
+        other => other.map_err(io(folder))?,
+    }
+    for name in USER_FOLDERS {
+        let path = folder.join(name);
+        fs::create_dir(&path).map_err(io(&path))?;
+    }
+    for (name, text) in [
+        (CONFIG_FILE, STARTER_CONFIG),
+        (".gitignore", STARTER_GITIGNORE),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, text).map_err(io(&path))?;
+    }
+    Ok(())
 }
 
 /// Names become folder names and parts of commands, on every system.
@@ -225,69 +297,90 @@ pub(crate) fn load_file<T: DeserializeOwned>(
     toml::from_str(&text).map_err(|error| vec![error.to_string()])
 }
 
+/// The user's own folder, for every project: `~/.staffetta`, or what
+/// `STAFFETTA_HOME` says. It may not exist.
+pub fn personal_folder() -> Option<PathBuf> {
+    match env::var_os("STAFFETTA_HOME").filter(|path| !path.is_empty()) {
+        Some(path) => std::path::absolute(path).ok(),
+        None => Some(env::home_dir()?.join(FOLDER)),
+    }
+}
+
+/// Where something is written. The project's wins over a personal one with the
+/// same name, so that a team always runs the same thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Project,
+    Personal,
+}
+
+/// What both levels can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Agent,
+    Flow,
+    Tool,
+}
+
+/// Something that can be used, and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    pub level: Level,
+    /// Whether a personal one with the same name is not used.
+    pub hides_personal: bool,
+}
+
 /// A project with a valid `.staffetta` folder.
 #[derive(Debug, Clone)]
 pub struct Project {
     root: PathBuf,
+    /// `None` if the user has no folder of their own.
+    personal: Option<PathBuf>,
     config: Config,
 }
 
 impl Project {
     /// Opens the project that contains `start`, looking upwards.
-    pub fn discover(start: &Path) -> Result<Self, ProjectError> {
+    pub fn discover(start: &Path, personal: Option<&Path>) -> Result<Self, ProjectError> {
         start
             .ancestors()
-            .find(|dir| dir.join(FOLDER).is_dir())
+            .find(|dir| {
+                let folder = dir.join(FOLDER);
+                folder.is_dir() && !is_same(&folder, personal)
+            })
             .ok_or_else(|| ProjectError::NotFound(start.to_owned()))
-            .and_then(Self::open)
+            .and_then(|root| Self::open(root, personal))
     }
 
     /// Opens the project rooted exactly at `root`.
-    pub fn open(root: &Path) -> Result<Self, ProjectError> {
+    pub fn open(root: &Path, personal: Option<&Path>) -> Result<Self, ProjectError> {
         let path = root.join(FOLDER).join(CONFIG_FILE);
-        let text = fs::read_to_string(&path).map_err(|source| ProjectError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        let config: Config = toml::from_str(&text).map_err(|source| ProjectError::Syntax {
-            path: path.clone(),
-            source: Box::new(source),
-        })?;
+        let mut config = read_config(&path)?;
+        let personal = personal.filter(|folder| folder.is_dir());
+        let own = personal.map(|folder| folder.join(CONFIG_FILE));
+        if let Some(own) = own.filter(|file| file.is_file()) {
+            config.complete(read_config(&own)?);
+        }
         let problems = config.problems();
         if !problems.is_empty() {
             return Err(ProjectError::Invalid { path, problems });
         }
         Ok(Self {
             root: root.to_owned(),
+            personal: personal.map(Path::to_owned),
             config,
         })
     }
 
     /// Creates a starter folder. Refuses to touch an existing one.
-    pub fn init(root: &Path) -> Result<Self, ProjectError> {
+    pub fn init(root: &Path, personal: Option<&Path>) -> Result<Self, ProjectError> {
         let folder = root.join(FOLDER);
-        let io = |path: &Path| {
-            let path = path.to_owned();
-            move |source| ProjectError::Io { path, source }
-        };
-        match fs::create_dir(&folder) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(ProjectError::AlreadyExists(folder));
-            }
-            other => other.map_err(io(&folder))?,
+        if personal == Some(&folder) || is_same(&folder, personal) {
+            return Err(ProjectError::Personal(folder));
         }
-        for name in USER_FOLDERS {
-            let path = folder.join(name);
-            fs::create_dir(&path).map_err(io(&path))?;
-        }
-        for (name, text) in [
-            (CONFIG_FILE, STARTER_CONFIG),
-            (".gitignore", STARTER_GITIGNORE),
-        ] {
-            let path = folder.join(name);
-            fs::write(&path, text).map_err(io(&path))?;
-        }
-        let project = Self::open(root)?;
+        create_folder(&folder)?;
+        let project = Self::open(root, personal)?;
         project.ensure_orchestrator()?;
         Ok(project)
     }
@@ -295,10 +388,10 @@ impl Project {
     /// Creates the starter orchestrator if there is none. Returns whether it
     /// did. An existing one is the user's, whatever it holds.
     pub fn ensure_orchestrator(&self) -> Result<bool, ProjectError> {
-        let folder = self.agents_folder().join(ORCHESTRATOR);
-        if folder.exists() {
+        if self.level(Kind::Agent, ORCHESTRATOR).is_some() {
             return Ok(false);
         }
+        let folder = self.agents_folder().join(ORCHESTRATOR);
         let write = || {
             fs::create_dir_all(&folder)?;
             fs::write(folder.join("agent.toml"), ORCHESTRATOR_FILE)?;
@@ -319,34 +412,100 @@ impl Project {
         self.root.join(FOLDER)
     }
 
+    /// `None` if the user has no folder of their own.
+    pub fn personal(&self) -> Option<&Path> {
+        self.personal.as_deref()
+    }
+
+    fn folder_at(&self, level: Level) -> Option<PathBuf> {
+        match level {
+            Level::Project => Some(self.folder()),
+            Level::Personal => self.personal.clone(),
+        }
+    }
+
+    /// Where something is, or `None` if it is nowhere.
+    pub fn level(&self, kind: Kind, name: &str) -> Option<Level> {
+        [Level::Project, Level::Personal]
+            .into_iter()
+            .find(|level| self.has(*level, kind, name))
+    }
+
+    fn has(&self, level: Level, kind: Kind, name: &str) -> bool {
+        self.folder_at(level).is_some_and(|folder| {
+            let folder = folder.join(kind.folder());
+            match kind {
+                Kind::Agent => folder.join(name).is_dir(),
+                Kind::Flow | Kind::Tool => folder.join(format!("{name}.toml")).is_file(),
+            }
+        })
+    }
+
+    /// All that can be used, sorted by name.
+    pub fn list(&self, kind: Kind) -> io::Result<Vec<Found>> {
+        let mut names = Vec::new();
+        for level in [Level::Project, Level::Personal] {
+            if let Some(folder) = self.folder_at(level) {
+                let folder = folder.join(kind.folder());
+                names.extend(match kind {
+                    Kind::Agent => crate::agent::list(&folder)?,
+                    Kind::Flow | Kind::Tool => list_files(&folder)?,
+                });
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        let found = names.into_iter().filter_map(|name| {
+            let level = self.level(kind, &name)?;
+            let hides_personal = level == Level::Project && self.has(Level::Personal, kind, &name);
+            Some(Found {
+                name,
+                level,
+                hides_personal,
+            })
+        });
+        Ok(found.collect())
+    }
+
+    /// The folder that holds something, such as `agents`. The project's if it
+    /// is nowhere.
+    pub fn folder_of(&self, kind: Kind, name: &str) -> PathBuf {
+        self.home_of(kind, name).join(kind.folder())
+    }
+
+    fn home_of(&self, kind: Kind, name: &str) -> PathBuf {
+        self.level(kind, name)
+            .and_then(|level| self.folder_at(level))
+            .unwrap_or_else(|| self.folder())
+    }
+
     pub fn runs_folder(&self) -> PathBuf {
         self.folder().join("runs")
     }
 
+    /// The agents of the project only.
     pub fn agents_folder(&self) -> PathBuf {
         self.folder().join("agents")
     }
 
-    pub fn flows_folder(&self) -> PathBuf {
-        self.folder().join("flows")
-    }
-
-    /// Cases and results of one agent.
+    /// Cases and results of one agent, next to where it is written.
     pub fn evals_folder(&self, agent: &str) -> PathBuf {
-        self.folder().join("evals").join(agent)
+        self.home_of(Kind::Agent, agent).join("evals").join(agent)
     }
 
-    pub fn versions_folder(&self) -> PathBuf {
-        self.folder().join("versions")
+    /// Versions of one agent, next to where it is written.
+    pub fn versions_folder(&self, agent: &str) -> PathBuf {
+        self.home_of(Kind::Agent, agent)
+            .join("versions")
+            .join(agent)
     }
 
-    pub fn tools_folder(&self) -> PathBuf {
-        self.folder().join("tools")
-    }
-
-    /// Notes and rules shared by every agent.
-    pub fn knowledge_folder(&self) -> PathBuf {
-        self.folder().join("knowledge")
+    /// Notes and rules shared by every agent. The first folder wins.
+    pub fn knowledge_folders(&self) -> Vec<PathBuf> {
+        [Level::Project, Level::Personal]
+            .into_iter()
+            .filter_map(|level| Some(self.folder_at(level)?.join("knowledge")))
+            .collect()
     }
 
     pub fn cache_folder(&self) -> PathBuf {
@@ -366,14 +525,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(FOLDER)).unwrap();
         fs::write(dir.path().join(FOLDER).join(CONFIG_FILE), config).unwrap();
-        let project = Project::open(dir.path());
+        let project = Project::open(dir.path(), None);
         (dir, project)
     }
 
     #[test]
     fn init_creates_a_folder_that_opens() {
         let dir = tempfile::tempdir().unwrap();
-        let project = Project::init(dir.path()).unwrap();
+        let project = Project::init(dir.path(), None).unwrap();
         assert_eq!(project.config().default_system(), Some("claude"));
         assert_eq!(
             project.config().systems["claude"].kind,
@@ -387,7 +546,7 @@ mod tests {
     #[test]
     fn the_starter_orchestrator_is_valid_and_never_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let project = Project::init(dir.path()).unwrap();
+        let project = Project::init(dir.path(), None).unwrap();
         let agent = crate::agent::load(&project.agents_folder(), ORCHESTRATOR).unwrap();
         assert!(agent.tools.contains(&"run_agent".to_owned()));
         let prompt = project.agents_folder().join("orchestrator/1-answer.md");
@@ -400,7 +559,7 @@ mod tests {
     fn init_never_touches_an_existing_folder() {
         let (dir, _) = project_with("# mine");
         assert!(matches!(
-            Project::init(dir.path()),
+            Project::init(dir.path(), None),
             Err(ProjectError::AlreadyExists(_))
         ));
         let kept = fs::read_to_string(dir.path().join(FOLDER).join(CONFIG_FILE)).unwrap();
@@ -410,16 +569,16 @@ mod tests {
     #[test]
     fn discover_looks_in_parent_folders() {
         let dir = tempfile::tempdir().unwrap();
-        Project::init(dir.path()).unwrap();
+        Project::init(dir.path(), None).unwrap();
         let deep = dir.path().join("src").join("deep");
         fs::create_dir_all(&deep).unwrap();
-        assert_eq!(Project::discover(&deep).unwrap().root(), dir.path());
+        assert_eq!(Project::discover(&deep, None).unwrap().root(), dir.path());
     }
 
     #[test]
     fn discover_without_a_folder_says_how_to_create_one() {
         let dir = tempfile::tempdir().unwrap();
-        let error = Project::discover(dir.path()).unwrap_err().to_string();
+        let error = Project::discover(dir.path(), None).unwrap_err().to_string();
         assert!(error.contains("staffetta init"), "{error}");
     }
 
@@ -464,5 +623,75 @@ mod tests {
         let (_dir, project) =
             project_with("[systems.only]\ntype = \"cursor-agent\"\ncommand = \"cursor-agent\"\n");
         assert_eq!(project.unwrap().config().default_system(), Some("only"));
+    }
+
+    /// A project and a personal folder inside of it, as when it is in the home.
+    fn both(files: &[&str]) -> (tempfile::TempDir, Project) {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join(FOLDER);
+        init_personal(&personal).unwrap();
+        let root = dir.path().join("shop");
+        fs::create_dir(&root).unwrap();
+        Project::init(&root, Some(&personal)).unwrap();
+        for name in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let project = Project::discover(&root, Some(&personal)).unwrap();
+        (dir, project)
+    }
+
+    #[test]
+    fn the_project_wins_over_the_personal_folder() {
+        let (dir, project) = both(&[
+            ".staffetta/agents/mine/agent.toml",
+            ".staffetta/agents/both/agent.toml",
+            "shop/.staffetta/agents/both/agent.toml",
+            ".staffetta/flows/fix.toml",
+        ]);
+        let agents = project.list(Kind::Agent).unwrap();
+        let found: Vec<_> = agents
+            .iter()
+            .map(|agent| (agent.name.as_str(), agent.level, agent.hides_personal))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("both", Level::Project, true),
+                ("mine", Level::Personal, false),
+                (ORCHESTRATOR, Level::Project, false),
+            ]
+        );
+        assert_eq!(project.list(Kind::Flow).unwrap().len(), 1);
+        let personal = dir.path().join(FOLDER);
+        assert_eq!(project.evals_folder("mine"), personal.join("evals/mine"));
+        let shared = project.folder().join("evals/both");
+        assert_eq!(project.evals_folder("both"), shared);
+    }
+
+    #[test]
+    fn the_home_folder_is_not_a_project() {
+        let (dir, _) = both(&[]);
+        let personal = dir.path().join(FOLDER);
+        let outside = Project::discover(dir.path(), Some(&personal));
+        assert!(matches!(outside, Err(ProjectError::NotFound(_))));
+        let init = Project::init(dir.path(), Some(&personal));
+        assert!(matches!(init, Err(ProjectError::Personal(_))));
+    }
+
+    #[test]
+    fn personal_systems_are_added_to_the_ones_of_the_project() {
+        let (dir, project) = both(&[]);
+        let config = "[systems.claude]\ntype = \"claude-code\"\ncommand = \"other\"\n\
+                      [systems.mine]\ntype = \"cursor-agent\"\ncommand = \"mine\"\n\
+                      [defaults]\nsystem = \"mine\"\n";
+        let personal = dir.path().join(FOLDER);
+        fs::write(personal.join(CONFIG_FILE), config).unwrap();
+        let project = Project::open(project.root(), Some(&personal)).unwrap();
+        let systems = &project.config().systems;
+        assert_eq!(systems["claude"].command, "claude");
+        assert_eq!(systems["mine"].command, "mine");
+        assert_eq!(project.config().default_system(), Some("claude"));
     }
 }

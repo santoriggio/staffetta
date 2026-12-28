@@ -15,7 +15,8 @@ calls tools, then collects the result and passes it to the next step. You keep
 the login and the models you already have.
 
 Everything you configure lives in a `.staffetta/` folder at the root of your
-project, as plain text files. Commit it if you want to share it.
+project, as plain text files. Commit it to share it with your team. What is only
+yours goes in [your own folder](#yours-and-the-teams).
 
 ## Trying it
 
@@ -61,6 +62,7 @@ other agents, and you see what each of them does while it happens.
   creates one and `m` changes its model.
 - `/model explorer 2-select` chooses the model and options of one prompt. The
   lists come from each system, and the choice is written in the prompt's file.
+  `+` adds or removes an alternative, for who does not have the first one.
 - `/flows` lists the flows, and `/flow fix the dates are wrong` runs the flow `fix`.
 - `/eval explorer v3 v4` compares two versions of an agent on its cases, after
   saying how many model calls that takes.
@@ -112,6 +114,35 @@ receive your request and the answer of the prompt before, not the conversation.
 
 `staffetta check` finds missing notes, models and options that do not exist, and
 other mistakes, without running any model.
+
+### Which model runs
+
+A prompt can list several models, best first, with their options:
+
+    models = ["claude/opus+effort=high", "cursor/auto"]
+
+The first one that you have is used. That way a team can share an agent even if
+some use Claude Code and others Cursor. If you have none of them, or are not
+signed in where they are, the prompt runs on the default model of a system that
+you can use, and you are told. `not evaluated` means that nobody has tried this
+prompt on that model yet: `staffetta eval explorer now` does.
+
+## Yours and the team's
+
+There are two folders with the same content:
+
+- `.staffetta/` in the project, which you commit and share;
+- `~/.staffetta/` in your home, for what you want in every project. Create it with
+  `staffetta init --personal`, or keep it elsewhere and set `STAFFETTA_HOME`.
+
+If both have an agent, a flow, a tool, a note or a system with the same name, the
+one of the project is used, so that everybody in a team runs the same thing.
+`staffetta check`, `/agents` and `/flows` say which ones are personal and which
+hide a personal one. Versions and evals stay next to their agent.
+
+Your own `staffetta.toml` can declare the systems that a project leaves out.
+Programs always start at the root of the project, so personal flows and tools
+need the full path of theirs.
 
 ## Flows
 
@@ -215,8 +246,17 @@ on standard input and succeeds if it is good. All that you write has to hold.
 
 It says how many model calls it takes and asks before starting. The agent as it is
 now is saved as a version first, so every result can be traced to what produced
-it. Results are kept in `.staffetta/evals/explorer/results/`. Models do not always
-answer the same way: use `--times` before trusting a small difference.
+it. Results are kept in `.staffetta/evals/explorer/results/`.
+
+The last score of each prompt on each model is kept in
+`.staffetta/evals/explorer/evaluated.json`: commit it, so your team sees it too. It
+holds for that text on that model only: change the prompt, its notes, its tools or
+the model, and it counts as not evaluated again. Running only some of the cases
+does not change it. An agent with several prompts is judged by its last answer, so
+they all get the same score.
+
+Models do not always answer the same way: use `--times` before trusting a small
+difference.
 
 Permissions are denied during an eval, because nobody is watching each run. Tools
 that can write still do: cases then run one at a time, on your real files.

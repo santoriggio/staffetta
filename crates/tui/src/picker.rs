@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use staffetta_core::agent::{Agent, ModelChoice};
+use staffetta_core::agent::{Agent, ModelChoice, ModelUse};
 use staffetta_core::catalog::{Model, ModelOption};
 
 use crate::input::Input;
@@ -27,8 +27,10 @@ pub enum Request {
     Save {
         agent: String,
         prompt: String,
-        choice: ModelChoice,
-        options: BTreeMap<String, String>,
+        /// Best first.
+        models: Vec<ModelUse>,
+        /// Whether the user has finished choosing.
+        done: bool,
     },
 }
 
@@ -86,8 +88,13 @@ impl Picker {
         self.option
     }
 
-    pub fn current(&self) -> Option<&ModelChoice> {
-        self.agent.prompts[self.prompt].model.as_ref()
+    /// The models of the prompt, best first.
+    pub fn models(&self) -> &[ModelUse] {
+        &self.agent.prompts[self.prompt].models
+    }
+
+    fn current(&self) -> Option<&ModelChoice> {
+        self.models().first().map(|model| &model.choice)
     }
 
     pub fn models_loaded(&mut self, system: &str, models: Result<Vec<Model>, String>) {
@@ -181,10 +188,9 @@ impl Picker {
     }
 
     fn go_to_current(&mut self) {
-        let prompt = &self.agent.prompts[self.prompt];
-        self.chosen = prompt.options.clone();
-        let at = prompt.model.as_ref().and_then(|model| self.position(model));
+        let at = self.current().and_then(|model| self.position(model));
         self.selected = at.unwrap_or(0);
+        self.chosen = self.own_options();
         self.selected_at = Instant::now();
     }
 
@@ -193,12 +199,19 @@ impl Picker {
         self.selected = at.min(last);
         self.selected_at = Instant::now();
         // Options of one model mean nothing for another.
-        let is_current = self.current().and_then(|now| self.position(now)) == Some(self.selected);
-        self.chosen = if is_current {
-            self.agent.prompts[self.prompt].options.clone()
-        } else {
-            BTreeMap::new()
-        };
+        self.chosen = self.own_options();
+    }
+
+    /// Where the prompt lists the selected model, if it does.
+    fn listed(&self) -> Option<usize> {
+        let mut models = self.models().iter();
+        models.position(|model| self.position(&model.choice) == Some(self.selected))
+    }
+
+    /// The options that the prompt has for the selected model.
+    fn own_options(&self) -> BTreeMap<String, String> {
+        let listed = self.listed().map(|at| self.models()[at].options.clone());
+        listed.unwrap_or_default()
     }
 
     /// Called often: asks for options once the selection has stopped.
@@ -242,6 +255,8 @@ impl Picker {
                 return self.ask_options();
             }
             (KeyCode::Enter, _) => return self.save(),
+            // No model has it in its name.
+            (KeyCode::Char('+'), _) => return self.add_or_remove(),
             (KeyCode::Up, None) => self.select(self.selected.saturating_sub(1)),
             (KeyCode::Down, None) => self.select(self.selected + 1),
             (KeyCode::PageUp, None) => self.select(self.selected.saturating_sub(10)),
@@ -295,13 +310,46 @@ impl Picker {
         }
     }
 
+    /// The selected model takes the place of the first one.
     fn save(&self) -> Option<Request> {
-        Some(Request::Save {
-            agent: self.agent.name.clone(),
-            prompt: self.agent.prompts[self.prompt].name.clone(),
+        let selected = self.selected_use()?;
+        let listed = self.listed();
+        let others = self.models().iter().enumerate().skip(1);
+        let others = others.filter(|(at, _)| Some(*at) != listed);
+        let models = [selected]
+            .into_iter()
+            .chain(others.map(|(_, model)| model.clone()));
+        Some(self.request(models.collect(), true))
+    }
+
+    /// An alternative, for who does not have the models before it.
+    fn add_or_remove(&mut self) -> Option<Request> {
+        let selected = self.selected_use()?;
+        let listed = self.listed();
+        let models = &mut self.agent.prompts[self.prompt].models;
+        match listed {
+            Some(at) => {
+                models.remove(at);
+            }
+            None => models.push(selected),
+        }
+        Some(self.request(self.models().to_vec(), false))
+    }
+
+    fn selected_use(&self) -> Option<ModelUse> {
+        Some(ModelUse {
             choice: self.selected_choice()?,
             options: self.chosen.clone(),
         })
+    }
+
+    fn request(&self, models: Vec<ModelUse>, done: bool) -> Request {
+        Request::Save {
+            agent: self.agent.name.clone(),
+            prompt: self.agent.prompts[self.prompt].name.clone(),
+            models,
+            done,
+        }
     }
 }
 
@@ -332,8 +380,7 @@ mod tests {
     fn picker() -> Picker {
         let prompt = |name: &str, model: Option<&str>| Prompt {
             name: name.to_owned(),
-            model: model.map(|text| text.parse().unwrap()),
-            options: BTreeMap::new(),
+            models: model.iter().map(|text| text.parse().unwrap()).collect(),
             tools: Vec::new(),
             text: "x".to_owned(),
         };
@@ -384,8 +431,8 @@ mod tests {
             Some(Request::Save {
                 agent: "explorer".to_owned(),
                 prompt: "1-a".to_owned(),
-                choice: "claude/haiku".parse().unwrap(),
-                options: BTreeMap::new(),
+                models: vec!["claude/haiku".parse().unwrap()],
+                done: true,
             })
         );
         assert_eq!(press(&mut picker, &[KeyCode::Esc]), None);
@@ -403,7 +450,7 @@ mod tests {
         );
         picker.options_loaded(choice, Ok(vec![effort(Some("high"))]));
         let saved = |request: Option<Request>| match request {
-            Some(Request::Save { options, .. }) => options,
+            Some(Request::Save { models, .. }) => models[0].options.clone(),
             other => panic!("{other:?}"),
         };
         let changed = press(
@@ -422,5 +469,29 @@ mod tests {
         assert_eq!(picker.chosen["effort"], "low");
         press(&mut picker, &[KeyCode::Left]);
         assert!(picker.chosen.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_can_have_alternatives() {
+        let mut picker = picker();
+        let saved = |request: Option<Request>| match request {
+            Some(Request::Save { models, done, .. }) => {
+                let models: Vec<_> = models.iter().map(ToString::to_string).collect();
+                (models.join(" "), done)
+            }
+            other => panic!("{other:?}"),
+        };
+        let plus = KeyCode::Char('+');
+        // From cursor/fast up to claude/haiku.
+        let added = press(&mut picker, &[KeyCode::Up, KeyCode::Up, plus]);
+        assert_eq!(saved(added), ("cursor/fast claude/haiku".to_owned(), false));
+        // The second one, chosen, becomes the first.
+        let chosen = press(&mut picker, &[KeyCode::Enter]);
+        assert_eq!(saved(chosen), ("claude/haiku".to_owned(), true));
+        let chosen = press(&mut picker, &[KeyCode::Up, KeyCode::Enter, KeyCode::Enter]);
+        let expected = "claude/opus claude/haiku".to_owned();
+        assert_eq!(saved(chosen), (expected, true));
+        let removed = press(&mut picker, &[KeyCode::Esc, KeyCode::Down, plus]);
+        assert_eq!(saved(removed), ("cursor/fast".to_owned(), false));
     }
 }

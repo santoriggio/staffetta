@@ -196,13 +196,13 @@ impl Driver {
         // A stop while it starts must not be missed.
         let mut commands = self.commands.subscribe();
         let start = async {
-            let agent = self.harness.agent(name)?;
+            let steps = self.harness.agent_steps(name).await?;
             let info = RunInfo {
                 agent: Some(name.to_owned()),
                 flow: None,
                 parent: Some(parent.to_owned()),
                 request,
-                steps: self.harness.steps(&agent)?,
+                steps,
             };
             match self.harness.start(info.clone()).await {
                 Ok(run) => Ok((run, info)),
@@ -307,7 +307,14 @@ mod tests {
         }
 
         fn models<'a>(&'a self, _: Place<'a>) -> Answer<'a, Vec<Model>> {
-            unreachable!()
+            let model = |id: &str, full_name: &str| Model {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                full_name: Some(full_name.to_owned()),
+                options: Some(Vec::new()),
+            };
+            let models = vec![model("default", "big-2"), model("big", "big-2")];
+            Box::pin(async move { Ok(models) })
         }
 
         fn options<'a>(&'a self, _: Place<'a>, _: &'a str) -> Answer<'a, Vec<ModelOption>> {
@@ -322,7 +329,7 @@ mod tests {
             flow: None,
             parent: None,
             request: "x".to_owned(),
-            steps: harness.steps(&harness.agent("first").unwrap()).unwrap(),
+            steps: harness.agent_steps("first").await.unwrap(),
         };
         let live = harness.launch(info).await.unwrap();
         (dir, live)
@@ -334,7 +341,7 @@ mod tests {
         request: &str,
     ) -> (tempfile::TempDir, Live) {
         let (dir, harness) = project(prompts);
-        let file = harness.project().flows_folder().join("f.toml");
+        let file = harness.project().folder().join("flows/f.toml");
         fs::write(file, format!("description = \"F\"\n{flow}")).unwrap();
         let live = harness.launch_flow("f", request.to_owned()).await.unwrap();
         (dir, live)
@@ -342,7 +349,7 @@ mod tests {
 
     fn project(prompts: &[(&str, &str)]) -> (tempfile::TempDir, Harness) {
         let dir = tempfile::tempdir().unwrap();
-        let mut harness = Harness::new(Project::init(dir.path()).unwrap());
+        let mut harness = Harness::new(Project::init(dir.path(), None).unwrap());
         harness.adapters = |_| Some(Box::new(Fake));
         for (name, prompt) in prompts {
             let folder = harness.project().agents_folder().join(name);
@@ -511,7 +518,7 @@ mod tests {
     #[tokio::test]
     async fn a_flow_with_a_missing_agent_does_not_start() {
         let (_dir, harness) = project(&[("first", "x")]);
-        let file = harness.project().flows_folder().join("f.toml");
+        let file = harness.project().folder().join("flows/f.toml");
         fs::write(file, format!("description = \"F\"\n{STEPS}")).unwrap();
         let error = harness.launch_flow("f", "x".to_owned()).await.unwrap_err();
         assert!(error.to_string().contains("agent second: "), "{error}");
@@ -551,5 +558,72 @@ mod tests {
             .plan_eval("first", vec!["v9".parse().unwrap()], vec![], 1)
             .await;
         assert!(error.unwrap_err()[0].contains("no version 9"));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_runs_on_the_first_model_the_user_has() {
+        let (_dir, harness) = project(&[
+            (
+                "listed",
+                "+++\nmodels = [\"claude/huge\", \"claude/big\"]\n+++\nx",
+            ),
+            ("none", "+++\nmodels = [\"claude/huge\"]\n+++\nx"),
+        ]);
+        let steps = harness.agent_steps("listed").await.unwrap();
+        assert_eq!(steps[0].model_name(), "claude/big");
+        assert!(!steps[0].is_a_guess());
+        let steps = harness.agent_steps("none").await.unwrap();
+        assert_eq!(steps[0].model_name(), "claude");
+        assert!(steps[0].is_a_guess());
+
+        let info = RunInfo {
+            agent: Some("none".to_owned()),
+            flow: None,
+            parent: None,
+            request: "x".to_owned(),
+            steps,
+        };
+        let mut live = harness.launch(info).await.unwrap();
+        let Some(Update::Started { warnings, .. }) = live.next().await else {
+            panic!("it did not start");
+        };
+        assert!(warnings[0].contains("not evaluated"), "{warnings:?}");
+        assert!(warnings[0].contains("huge"), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn an_eval_counts_for_one_text_on_one_model() {
+        let prompt = "+++\nmodels = [\"claude/huge\"]\n+++\nx";
+        let (_dir, harness) = project(&[("first", prompt)]);
+        let cases = harness.project().evals_folder("first");
+        fs::create_dir_all(&cases).unwrap();
+        for (name, word) in [("one", "x"), ("two", "y")] {
+            let case = format!("request = \"x\"\n[expect]\ncontains = [\"{word}\"]\n");
+            fs::write(cases.join(format!("{name}.toml")), case).unwrap();
+        }
+        let score = async |harness: &Harness| harness.agent_steps("first").await.unwrap()[0].score;
+        let eval = async |only: Vec<String>| {
+            let now = vec!["now".parse().unwrap()];
+            let plan = harness.plan_eval("first", now, only, 1).await.unwrap();
+            let mut running = harness.run_eval(plan);
+            while running.next().await.is_some() {}
+        };
+        eval(vec!["one".to_owned()]).await;
+        assert_eq!(score(&harness).await, None);
+        eval(vec![]).await;
+        let half = Some(crate::Score {
+            passed: 1,
+            total: 2,
+        });
+        assert_eq!(score(&harness).await, half);
+
+        // Another name of the same model, which the agent now lists.
+        let file = harness.project().agents_folder().join("first/1-a.md");
+        fs::write(&file, "+++\nmodel = \"claude/big\"\n+++\nx").unwrap();
+        assert_eq!(score(&harness).await, half);
+        let agent = harness.agent("first").unwrap();
+        assert_eq!(harness.scores(&agent).unwrap()[0][0].1, half);
+        fs::write(&file, "+++\nmodel = \"claude/big\"\n+++\nz").unwrap();
+        assert_eq!(score(&harness).await, None);
     }
 }

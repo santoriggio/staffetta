@@ -16,6 +16,8 @@ pub struct Workspace {
     root: PathBuf,
     /// Whether to leave out what `.gitignore` leaves out.
     skip_ignored: bool,
+    /// Names that another folder has too, and that count only there.
+    hidden: Vec<String>,
 }
 
 impl Workspace {
@@ -24,16 +26,36 @@ impl Workspace {
             // Resolved, so that links cannot lead out of it unnoticed.
             root: root.canonicalize()?,
             skip_ignored: true,
+            hidden: Vec::new(),
         })
     }
 
-    /// Notes count even if the user keeps them out of git. The folder may not
-    /// exist.
-    pub fn notes(root: &Path) -> Self {
-        Self {
-            root: root.canonicalize().unwrap_or_else(|_| root.to_owned()),
-            skip_ignored: false,
+    /// Notes count even if the user keeps them out of git. A folder may not
+    /// exist. A note hides the ones with the same name in the folders after.
+    pub fn notes(roots: &[PathBuf]) -> Vec<Self> {
+        let mut hidden = Vec::new();
+        let mut folders = Vec::new();
+        for root in roots {
+            let folder = Self {
+                root: root.canonicalize().unwrap_or_else(|_| root.clone()),
+                skip_ignored: false,
+                hidden: hidden.clone(),
+            };
+            hidden.extend(folder.names());
+            folders.push(folder);
         }
+        folders
+    }
+
+    fn names(&self) -> Vec<String> {
+        let Ok(walk) = self.walk(&self.root, None) else {
+            return Vec::new();
+        };
+        let files = walk.build().filter_map(Result::ok);
+        files
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .map(|entry| self.show(entry.path()))
+            .collect()
     }
 
     /// Finds a path given by the agent, which must exist inside the folder.
@@ -72,6 +94,10 @@ impl Workspace {
         }
         // An exclusion wins over the glob because it comes last.
         only.add("!.git").map_err(|error| error.to_string())?;
+        for name in &self.hidden {
+            only.add(&format!("!/{name}"))
+                .map_err(|error| error.to_string())?;
+        }
         let mut walk = WalkBuilder::new(path);
         walk.standard_filters(self.skip_ignored)
             .hidden(false)
