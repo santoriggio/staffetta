@@ -44,7 +44,7 @@ impl Eval {
             variants: plan.variants.iter().map(|(v, _)| v.clone()).collect(),
             times: plan.times,
             calls: plan.calls(),
-            can_write: plan.can_write(),
+            can_write: plan.can_write,
             state: State::Asking,
             cells: Vec::new(),
             selected: 0,

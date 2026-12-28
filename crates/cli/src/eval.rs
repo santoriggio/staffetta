@@ -36,7 +36,7 @@ pub async fn run(harness: &Harness, args: Args) -> Result<ExitCode> {
     let variants: Vec<_> = plan.variants.iter().map(|(v, _)| v.to_string()).collect();
     let times = plan.times;
     eprintln!("{}: {} model calls", variants.join(", "), plan.calls());
-    if plan.can_write() {
+    if plan.can_write {
         eprintln!("Some of its tools may change the project, so the cases run one at a time.");
     }
     if !args.yes && !confirmed()? {
@@ -89,7 +89,11 @@ pub async fn run(harness: &Harness, args: Args) -> Result<ExitCode> {
     row("total", variants.iter().map(|v| score(None, v)).collect());
     for variant in &variants {
         let (seconds, usage) = staffetta_runner::totals(&cells, variant);
-        println!("{variant}: {seconds:.0}s, {}", describe_usage(&usage));
+        let usage = match describe_usage(&usage) {
+            usage if usage.is_empty() => "tokens not reported by the system".to_owned(),
+            usage => usage,
+        };
+        println!("{variant}: {seconds:.0}s, {usage}");
     }
     Ok(if cells.iter().all(Cell::passed) {
         ExitCode::SUCCESS

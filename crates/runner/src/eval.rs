@@ -84,6 +84,8 @@ pub struct EvalPlan {
     /// How many times each case runs.
     pub times: usize,
     pub warnings: Vec<String>,
+    /// Whether some tool could change the project.
+    pub can_write: bool,
 }
 
 impl EvalPlan {
@@ -91,14 +93,6 @@ impl EvalPlan {
     pub fn calls(&self) -> usize {
         let prompts: usize = self.variants.iter().map(|(_, steps)| steps.len()).sum();
         prompts * self.cases.len() * self.times
-    }
-
-    /// Whether some tool could change the project.
-    pub fn can_write(&self) -> bool {
-        let steps = self.variants.iter().flat_map(|(_, steps)| steps);
-        steps
-            .flat_map(|step| &step.tools)
-            .any(|tool| tool.parse::<Tool>().is_err() || starts_others(tool))
     }
 }
 
@@ -223,13 +217,27 @@ impl Harness {
         if !problems.is_empty() {
             return Err(problems);
         }
+        let mut tools = ready
+            .iter()
+            .flat_map(|(_, steps)| steps)
+            .flat_map(|s| &s.tools);
+        let can_write = tools.any(|tool| self.can_write(tool));
         Ok(EvalPlan {
             agent: agent.to_owned(),
             cases,
             variants: ready,
             times: times.max(1),
             warnings,
+            can_write,
         })
+    }
+
+    fn can_write(&self, tool: &str) -> bool {
+        match tool.parse::<Tool>() {
+            Ok(_) => starts_others(tool),
+            // The CLI's own tools are not ours to judge.
+            Err(_) => !self.user_tool(tool).is_ok_and(|tool| tool.read_only),
+        }
     }
 
     /// Runs an eval. Nobody is asked anything: what needs a permission is
@@ -238,7 +246,7 @@ impl Harness {
         let (sender, cells) = mpsc::channel(16);
         let harness = self.clone();
         tokio::spawn(async move {
-            let together = if plan.can_write() { 1 } else { TOGETHER };
+            let together = if plan.can_write { 1 } else { TOGETHER };
             let turns = Arc::new(Semaphore::new(together));
             let mut runs = JoinSet::new();
             for _ in 0..plan.times {
