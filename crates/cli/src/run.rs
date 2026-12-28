@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::log::describe;
 use crate::systems::{adapter, system};
+use crate::tools;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -30,7 +31,7 @@ pub struct Args {
     /// File with the instructions, which replace the standard ones of the CLI
     #[arg(short, long, value_name = "FILE")]
     instructions: Option<PathBuf>,
-    /// Built-in tools of the CLI the agent may use, such as Read,Bash. None if left out
+    /// Tools the agent may use: Staffetta's (files, read, search, knowledge) and the CLI's own
     #[arg(short, long, value_name = "TOOLS", value_delimiter = ',')]
     tools: Vec<String>,
 }
@@ -118,14 +119,15 @@ pub async fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode
     }
     let mut log =
         RunLog::create(&project.runs_folder(), &info).context("cannot create the run log")?;
+    let (tool_servers, builtin_tools) = tools::split(project, info.tools)?;
     let request = RunRequest {
         prompt: info.prompt,
         instructions: info.instructions,
         model: info.model,
         options: info.options,
         cwd,
-        builtin_tools: info.tools,
-        tool_servers: Vec::new(),
+        builtin_tools,
+        tool_servers,
         scratch: log.folder().to_owned(),
     };
     eprintln!("run {}", log.id());

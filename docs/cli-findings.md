@@ -100,3 +100,5 @@ searching in the project does not. A refused call is reported as `completed`.
 - Built-in read and search tools cannot be turned off, and the user's own MCP
   servers and plugins stay visible to the agent.
 - The answer to a prompt carries no token counts.
+- The result of an MCP tool reaches the agent, but we only see
+  `{"success": true}`, so the log cannot show it.

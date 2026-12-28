@@ -27,13 +27,24 @@ and signed in.
     staffetta init
     staffetta models
     staffetta models claude/opus
-    staffetta run -m claude/haiku -o effort=low "What does this project do?" -t Read,Glob
+    staffetta run -m claude/haiku -o effort=low "What does this project do?" -t files,read,search
     staffetta runs
     staffetta log
 
-`-t` names the built-in tools the agent may use, by the CLI's own names. For
-Claude Code they are the likes of `Read` and `Bash`. For Cursor they are `edit`,
-`delete`, `move`, `execute` and `fetch`, while reading is always allowed.
+`-t` names the tools the agent may use, and it gets no others. Staffetta has four
+that work the same with every CLI:
+
+- `files` lists the files of the project;
+- `read` shows part of a file;
+- `search` looks for text, as fast as ripgrep and with short answers;
+- `knowledge` reads the notes you keep in `.staffetta/knowledge/`.
+
+They only read, never leave the project, skip what git ignores, and hide the
+passwords and keys they recognise.
+
+Any other name is a built-in tool of the CLI. For Claude Code they are the likes
+of `Read` and `Bash`. For Cursor they are `edit`, `delete`, `move`, `execute` and
+`fetch`, while its own reading is always allowed.
 
 `staffetta models` asks each CLI which models your account has, and which
 options each one takes. The answers are kept for a day, or until the CLI is

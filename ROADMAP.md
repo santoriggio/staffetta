@@ -61,11 +61,11 @@ Linux and Windows.
 
 ## Epic 5: Tool server and search
 
-- [ ] 5.1 MCP server with per-agent tool permissions
-- [ ] 5.2 `files` and `read`, with secret removal
-- [ ] 5.3 `search` built on the ripgrep libraries, with short grouped results
-- [ ] 5.4 `knowledge` over shared notes and rules
-- [ ] 5.5 Benchmark on a large repository
+- [x] 5.1 MCP server with per-agent tool permissions
+- [x] 5.2 `files` and `read`, with secret removal
+- [x] 5.3 `search` built on the ripgrep libraries, with short grouped results
+- [x] 5.4 `knowledge` over shared notes and rules
+- [x] 5.5 Benchmark on a large repository
 
 ## Epic 6: Agents and runner
 
