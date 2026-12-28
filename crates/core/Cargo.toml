@@ -16,6 +16,7 @@ jiff = { version = "1.1.1", features = ["serde"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+strsim = "0.11.1"
 thiserror = "2.0.25"
 tokio = { version = "1.55.1", features = ["rt", "process", "io-util", "macros", "time", "sync"] }
 toml = "1.2.3"

@@ -3,14 +3,16 @@
 //!
 //! `docs/cli-findings.md` records how the CLI behaves and how it was checked.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use staffetta_core::adapter::{
-    Adapter, AdapterError, Command, Event, Outcome, RunRequest, Session, SessionDriver, Usage,
+    Adapter, AdapterError, Answer, Command, Event, Outcome, Place, RunRequest, Session,
+    SessionDriver, Usage,
 };
+use staffetta_core::catalog::{Model, ModelOption, OptionValue};
 use staffetta_core::process::{EnvRules, Process, ProcessSpec};
 use staffetta_core::project::System;
 use tokio::time::timeout;
@@ -33,6 +35,9 @@ const ENV: EnvRules = EnvRules {
 /// searches in the project, so those cannot be turned off.
 const TOOLS: [&str; 5] = ["edit", "delete", "move", "execute", "fetch"];
 
+/// How long to wait for a list of models or options.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 /// How long the CLI may take to end what it is doing when asked to stop.
 const GRACE: Duration = Duration::from_secs(3);
 
@@ -48,10 +53,9 @@ impl Cursor {
             keep_env: system.keep_env.clone(),
         }
     }
-}
 
-impl Adapter for Cursor {
-    fn start(&self, request: RunRequest) -> Result<Session, AdapterError> {
+    /// Starts the CLI, ready for [`Run::open`].
+    fn prepare(&self, request: RunRequest) -> Result<(Session, Run), AdapterError> {
         if let Some(tool) = request
             .builtin_tools
             .iter()
@@ -86,8 +90,87 @@ impl Adapter for Cursor {
             text: String::new(),
             answer: String::new(),
         };
+        Ok((session, run))
+    }
+
+    /// Opens a session only to read what it offers, with `model` selected.
+    async fn look(&self, place: Place<'_>, model: Option<&str>) -> Result<Value, AdapterError> {
+        // The session must stay alive: dropping it stops the run.
+        let (_session, mut run) = self.prepare(RunRequest {
+            prompt: String::new(),
+            instructions: None,
+            model: None,
+            options: BTreeMap::new(),
+            cwd: place.cwd.to_owned(),
+            builtin_tools: Vec::new(),
+            tool_servers: Vec::new(),
+            scratch: place.scratch.to_owned(),
+        })?;
+        let answer = timeout(PATIENCE, async {
+            let opened = run.open().await?;
+            match model {
+                Some(model) => run.set(&text(&opened["sessionId"]), "model", model).await,
+                None => Ok(opened),
+            }
+        })
+        .await;
+        run.close().await;
+        let reason = match answer {
+            Ok(Ok(answer)) => return Ok(answer),
+            Ok(Err(Outcome::Failed { error })) => error,
+            Ok(Err(_)) => "it was interrupted".to_owned(),
+            Err(_) => "it took too long".to_owned(),
+        };
+        Err(AdapterError::NoAnswer {
+            system: "Cursor",
+            reason,
+        })
+    }
+}
+
+impl Adapter for Cursor {
+    fn start(&self, request: RunRequest) -> Result<Session, AdapterError> {
+        let (session, run) = self.prepare(request)?;
         tokio::spawn(run.drive());
         Ok(session)
+    }
+
+    fn models<'a>(&'a self, place: Place<'a>) -> Answer<'a, Vec<Model>> {
+        Box::pin(async move {
+            let opened = self.look(place, None).await?;
+            Ok(array(&opened["configOptions"])
+                .filter(|option| option["id"] == "model")
+                .flat_map(|option| array(&option["options"]))
+                .map(|entry| Model {
+                    id: text(&entry["value"]),
+                    name: text(&entry["name"]),
+                    full_name: None,
+                    // Known only once the model is selected.
+                    options: None,
+                })
+                .collect())
+        })
+    }
+
+    fn options<'a>(&'a self, place: Place<'a>, model: &'a str) -> Answer<'a, Vec<ModelOption>> {
+        Box::pin(async move {
+            let selected = self.look(place, Some(model)).await?;
+            Ok(array(&selected["configOptions"])
+                // These two belong to the session, not to the model.
+                .filter(|option| option["id"] != "model" && option["id"] != "mode")
+                .map(|option| ModelOption {
+                    id: text(&option["id"]),
+                    name: text(&option["name"]),
+                    values: array(&option["options"])
+                        .map(|entry| OptionValue {
+                            value: text(&entry["value"]),
+                            name: text(&entry["name"]),
+                        })
+                        .collect(),
+                    default: option["currentValue"].as_str().map(str::to_owned),
+                })
+                .collect())
+        })
     }
 }
 
@@ -163,12 +246,17 @@ impl Run {
         if !matches!(outcome, Outcome::Stopped) {
             self.flush_text().await;
         }
-        let _ = self.process.stop().await;
-        let _ = fs::remove_dir_all(self.request.scratch.join("cursor-config"));
+        self.close().await;
         let _ = self.driver.events.send(Event::Finished { outcome }).await;
     }
 
-    async fn exchange(&mut self) -> Result<Outcome, Interrupted> {
+    async fn close(&mut self) {
+        let _ = self.process.stop().await;
+        let _ = fs::remove_dir_all(self.request.scratch.join("cursor-config"));
+    }
+
+    /// Opens a session. The answer holds its id and what can be configured.
+    async fn open(&mut self) -> Result<Value, Interrupted> {
         self.call(
             "initialize",
             json!({
@@ -189,12 +277,23 @@ impl Run {
             .iter()
             .map(|s| json!({"name": s.name, "command": s.command, "args": s.args, "env": []}))
             .collect();
-        let session = self
-            .call(
-                "session/new",
-                json!({"cwd": self.request.cwd, "mcpServers": servers}),
-            )
-            .await?;
+        self.call(
+            "session/new",
+            json!({"cwd": self.request.cwd, "mcpServers": servers}),
+        )
+        .await
+    }
+
+    async fn set(&mut self, session: &str, name: &str, value: &str) -> Result<Value, Interrupted> {
+        self.call(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": name, "value": value}),
+        )
+        .await
+    }
+
+    async fn exchange(&mut self) -> Result<Outcome, Interrupted> {
+        let session = self.open().await?;
         let id = text(&session["sessionId"]);
         let model = self.configure(&id, &session).await?;
         self.emit(Event::Started { model }).await;
@@ -247,10 +346,7 @@ impl Run {
             .collect();
         for (name, value) in wanted {
             let answer = self
-                .call(
-                    "session/set_config_option",
-                    json!({"sessionId": session, "configId": name, "value": value}),
-                )
+                .set(session, &name, &value)
                 .await
                 .map_err(|early| match early {
                     Outcome::Failed { error } => Outcome::Failed {

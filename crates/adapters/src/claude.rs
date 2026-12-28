@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use staffetta_core::adapter::{
-    Adapter, AdapterError, Command, Event, Outcome, RunRequest, Session, SessionDriver, Usage,
+    Adapter, AdapterError, Answer, Command, Event, Outcome, Place, RunRequest, Session,
+    SessionDriver, Usage,
 };
+use staffetta_core::catalog::{Model, ModelOption, OptionValue};
 use staffetta_core::process::{EnvRules, Process, ProcessSpec};
 use staffetta_core::project::System;
 use tokio::time::timeout;
@@ -28,6 +30,27 @@ const ENV: EnvRules = EnvRules {
 /// to exit after its last message.
 const GRACE: Duration = Duration::from_secs(3);
 
+/// How long to wait for the model list.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+const PROTOCOL: [&str; 6] = [
+    "-p",
+    "--verbose",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+];
+
+/// The run holds what the user declared in Staffetta, nothing else.
+const ISOLATION: [&str; 5] = [
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+];
+
 pub struct ClaudeCode {
     command: String,
     keep_env: Vec<String>,
@@ -44,13 +67,8 @@ impl ClaudeCode {
     fn process(&self, request: &RunRequest) -> Result<ProcessSpec, AdapterError> {
         let mut spec = ProcessSpec::new(&self.command, &request.cwd)
             .clean_env(ENV, &self.keep_env)
-            .args(["-p", "--verbose"])
-            .args(["--input-format", "stream-json"])
-            .args(["--output-format", "stream-json"])
-            // The run holds what the user declared in Staffetta, nothing else.
-            .args(["--setting-sources", ""])
-            .args(["--disable-slash-commands", "--strict-mcp-config"])
-            .args(["--no-session-persistence"])
+            .args(PROTOCOL)
+            .args(ISOLATION)
             .args(["--permission-prompt-tool", "stdio"])
             .args(["--tools", &request.builtin_tools.join(",")]);
         if let Some(model) = &request.model {
@@ -109,6 +127,81 @@ impl Adapter for ClaudeCode {
         tokio::spawn(run.drive(request.prompt));
         Ok(session)
     }
+
+    fn models<'a>(&'a self, place: Place<'a>) -> Answer<'a, Vec<Model>> {
+        Box::pin(async move {
+            let mut process = ProcessSpec::new(&self.command, place.cwd)
+                .clean_env(ENV, &self.keep_env)
+                .args(PROTOCOL)
+                .args(ISOLATION)
+                .start()?;
+            let request = json!({
+                "type": "control_request",
+                "request_id": "models",
+                "request": {"subtype": "initialize"},
+            });
+            // Writing fails if the CLI has already quit. The reason is then in
+            // what it printed.
+            let _ = process.write_line(&request.to_string()).await;
+            let answer = timeout(PATIENCE, async {
+                while let Ok(Some(line)) = process.next_line().await {
+                    let message: Value = serde_json::from_str(&line).unwrap_or_default();
+                    if message["type"] == "control_response" {
+                        return Some(message["response"]["response"]["models"].clone());
+                    }
+                }
+                None
+            })
+            .await;
+            let _ = process.stop().await;
+            let reason = match answer {
+                Ok(Some(models)) if models.is_array() => {
+                    return Ok(array(&models).filter_map(model).collect());
+                }
+                Ok(Some(_)) => "it sent no model list".to_owned(),
+                Ok(None) => format!("it quit. {}", process.stderr_tail().await),
+                Err(_) => "it took too long".to_owned(),
+            };
+            Err(AdapterError::NoAnswer {
+                system: "Claude Code",
+                reason,
+            })
+        })
+    }
+
+    /// Not needed in practice: the list already has the options.
+    fn options<'a>(&'a self, place: Place<'a>, model: &'a str) -> Answer<'a, Vec<ModelOption>> {
+        Box::pin(async move {
+            let models = self.models(place).await?;
+            let model = models.into_iter().find(|known| known.id == model);
+            Ok(model.and_then(|model| model.options).unwrap_or_default())
+        })
+    }
+}
+
+/// One entry of the CLI's list. Only the options the adapter can set are kept.
+fn model(entry: &Value) -> Option<Model> {
+    let id = entry["value"].as_str()?.to_owned();
+    let levels: Vec<_> = array(&entry["supportedEffortLevels"])
+        .filter_map(Value::as_str)
+        .map(OptionValue::unnamed)
+        .collect();
+    let mut options = Vec::new();
+    if !levels.is_empty() {
+        options.push(ModelOption {
+            id: "effort".to_owned(),
+            name: "Effort".to_owned(),
+            values: levels,
+            // The CLI does not say which level it uses.
+            default: None,
+        });
+    }
+    Some(Model {
+        name: entry["displayName"].as_str().unwrap_or(&id).to_owned(),
+        full_name: entry["resolvedModel"].as_str().map(str::to_owned),
+        options: Some(options),
+        id,
+    })
 }
 
 struct Run {

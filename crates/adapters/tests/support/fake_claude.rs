@@ -9,6 +9,16 @@ use serde_json::{Value, json};
 fn main() {
     let mut input = io::stdin().lock();
     let prompt = receive(&mut input);
+    if prompt["request"]["subtype"] == "initialize" {
+        send(
+            json!({"type": "control_response", "response": {"subtype": "success", "response": {"models": [
+                {"value": "smart", "displayName": "Smart", "resolvedModel": "fake-smart-1",
+                    "supportedEffortLevels": ["low", "high"]},
+                {"value": "plain", "displayName": "Plain"},
+            ]}}}),
+        );
+        return;
+    }
     let prompt = prompt["message"]["content"].as_str().unwrap().to_owned();
     if prompt == "crash" {
         eprintln!("not signed in");

@@ -30,6 +30,10 @@ command = "claude"
 # cannot turn subscription work into pay-per-use. To let one through:
 # keep_env = ["ANTHROPIC_API_KEY"]
 
+# Models and their options are read from each CLI: see `staffetta models`.
+# To use a model that a CLI accepts but does not list:
+# extra_models = ["some-model"]
+
 [defaults]
 system = "claude"
 "#;
@@ -91,6 +95,9 @@ pub struct System {
     /// Environment variables the CLI may see even if they look like API keys.
     #[serde(default)]
     pub keep_env: Vec<String>,
+    /// Models to accept even if the CLI does not list them.
+    #[serde(default)]
+    pub extra_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -232,6 +239,10 @@ impl Project {
 
     pub fn runs_folder(&self) -> PathBuf {
         self.folder().join("runs")
+    }
+
+    pub fn cache_folder(&self) -> PathBuf {
+        self.folder().join("cache")
     }
 
     pub fn config(&self) -> &Config {

@@ -49,14 +49,15 @@ Linux and Windows.
 - [x] 3.1 Connect over ACP or the headless mode, as decided in 3.0
 - [x] 3.2 Instructions, built-in tool limits and tool server
 - [x] 3.3 Same tests as the Claude adapter
+- [x] 3.4 Leave the user's Cursor settings alone
 
 ## Epic 4: Model catalog
 
-- [ ] 4.1 Generic shape for models and options
-- [ ] 4.2 Ask each system for its list
-- [ ] 4.3 Local cache and refresh
-- [ ] 4.4 Check saved models and options before a run
-- [ ] 4.5 Manual entry when a system cannot answer
+- [x] 4.1 Generic shape for models and options
+- [x] 4.2 Ask each system for its list
+- [x] 4.3 Local cache and refresh
+- [x] 4.4 Check saved models and options before a run
+- [x] 4.5 Manual entry when a system cannot answer
 
 ## Epic 5: Tool server and search
 
