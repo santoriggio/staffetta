@@ -17,9 +17,9 @@ pub struct Arguments {
     lines: Option<usize>,
 }
 
-pub fn describe() -> (&'static str, Value, Value) {
+pub fn describe() -> (String, Value, Value) {
     (
-        "Read a text file of the project, with line numbers. Passwords and keys are shown as [removed].",
+        "Read a text file of the project, with line numbers. Passwords and keys are shown as [removed].".to_owned(),
         json!({
             "path": {"type": "string", "description": "Path from the root of the project."},
             "start": {"type": "integer", "description": "First line, counting from 1."},

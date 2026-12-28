@@ -3,6 +3,7 @@
 mod files;
 mod knowledge;
 mod read;
+mod run_agent;
 mod search;
 mod secrets;
 pub mod server;
@@ -27,10 +28,26 @@ pub enum Tool {
     Read,
     Search,
     Knowledge,
+    RunAgent,
+}
+
+/// What starts other agents, outside of this process.
+pub trait Host {
+    /// Names and descriptions of the agents that can be started.
+    fn agents(&self) -> Vec<(String, String)>;
+
+    /// Runs one to the end and gives its answer.
+    fn run(&self, agent: &str, request: &str) -> Result<String, String>;
 }
 
 impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Files, Tool::Read, Tool::Search, Tool::Knowledge];
+    pub const ALL: [Tool; 5] = [
+        Tool::Files,
+        Tool::Read,
+        Tool::Search,
+        Tool::Knowledge,
+        Tool::RunAgent,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -38,16 +55,18 @@ impl Tool {
             Tool::Read => "read",
             Tool::Search => "search",
             Tool::Knowledge => "knowledge",
+            Tool::RunAgent => "run_agent",
         }
     }
 
     /// What the agent is told about the tool.
-    fn describe(self) -> Value {
+    fn describe(self, host: Option<&dyn Host>) -> Value {
         let (description, properties, required) = match self {
             Tool::Files => files::describe(),
             Tool::Read => read::describe(),
             Tool::Search => search::describe(),
             Tool::Knowledge => knowledge::describe(),
+            Tool::RunAgent => run_agent::describe(host),
         };
         json!({
             "name": self.name(),
@@ -58,7 +77,7 @@ impl Tool {
                 "required": required,
                 "additionalProperties": false,
             },
-            "annotations": {"readOnlyHint": true},
+            "annotations": {"readOnlyHint": self != Tool::RunAgent},
         })
     }
 }
@@ -88,6 +107,7 @@ pub struct Toolbox {
     tools: Vec<Tool>,
     project: Workspace,
     notes: Workspace,
+    host: Option<Box<dyn Host>>,
 }
 
 impl Toolbox {
@@ -96,11 +116,19 @@ impl Toolbox {
             tools,
             project: Workspace::project(project)?,
             notes: Workspace::notes(notes),
+            host: None,
         })
     }
 
+    /// Needed by [`Tool::RunAgent`].
+    pub fn with_host(mut self, host: impl Host + 'static) -> Self {
+        self.host = Some(Box::new(host));
+        self
+    }
+
     fn describe(&self) -> Vec<Value> {
-        self.tools.iter().map(|tool| tool.describe()).collect()
+        let host = self.host.as_deref();
+        self.tools.iter().map(|tool| tool.describe(host)).collect()
     }
 
     /// Errors are for the agent, so they say what to do instead.
@@ -114,6 +142,7 @@ impl Toolbox {
             Tool::Read => read::run(&self.project, &parse(arguments)?),
             Tool::Search => search::run(&self.project, &parse(arguments)?),
             Tool::Knowledge => knowledge::run(&self.notes, &parse(arguments)?),
+            Tool::RunAgent => run_agent::run(self.host.as_deref(), &parse(arguments)?),
         }
     }
 }

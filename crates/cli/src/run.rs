@@ -1,5 +1,6 @@
 //! `staffetta run` and `staffetta try`.
 
+use std::collections::HashMap;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,7 +9,7 @@ use std::{fs, thread};
 use anyhow::{Context, Error, Result, bail};
 use staffetta_core::adapter::{Event, Outcome};
 use staffetta_core::agent::ModelChoice;
-use staffetta_runner::{AgentRun, Harness, RunInfo, Step, StepEvent};
+use staffetta_runner::{Harness, Live, RunInfo, Step, Update};
 use tokio::sync::mpsc;
 
 use crate::log::{describe, model_name};
@@ -121,15 +122,12 @@ async fn start(
     }
     let info = RunInfo {
         agent,
+        parent: None,
         request,
         steps,
     };
-    let run = harness.start(info.clone()).await?;
-    for warning in &run.warnings {
-        eprintln!("{warning}");
-    }
-    eprintln!("run {}", run.id());
-    Ok(match follow(run, &info.steps, interactive).await? {
+    let live = harness.launch(info).await?;
+    Ok(match follow(live, interactive).await? {
         Outcome::Done { .. } => ExitCode::SUCCESS,
         Outcome::Failed { error } => {
             eprintln!("error: {error}");
@@ -142,44 +140,64 @@ async fn start(
     })
 }
 
-/// Shows the events until the last one. The answer of the last step goes to
+/// Shows the updates until the last one. The answer of the last step goes to
 /// standard output and everything else to standard error, so the output can be
 /// piped.
-async fn follow(mut run: AgentRun, steps: &[Step], interactive: bool) -> Result<Outcome> {
-    let (answers, mut answered) = mpsc::unbounded_channel::<(String, bool)>();
-    let mut shown_step = None;
-    let mut last = None;
+async fn follow(mut live: Live, interactive: bool) -> Result<Outcome> {
+    let (answers, mut answered) = mpsc::unbounded_channel::<Answer>();
+    let mut runs: HashMap<String, RunInfo> = HashMap::new();
+    let mut shown = None;
     loop {
-        let next = tokio::select! {
-            next = run.next_event() => next.context("cannot write the run log")?,
-            Some((id, allow)) = answered.recv() => {
-                run.answer(id, allow);
+        let update = tokio::select! {
+            update = live.next() => update.context("the run ended without an outcome")?,
+            Some(Answer { run, id, allow }) = answered.recv() => {
+                live.answer(&run, &id, allow);
                 continue;
             }
             _ = tokio::signal::ctrl_c() => {
-                run.stop();
+                live.stop();
                 continue;
             }
         };
-        let Some(StepEvent { step, event }) = next else {
-            return last.context("the run ended without an outcome");
-        };
-        if steps.len() > 1 && shown_step.as_ref() != Some(&step) {
-            if let Some(step) = steps.iter().find(|known| known.name == step) {
-                eprintln!("\n{}  {}", step.name, model_name(step));
+        let (run, step, event) = match update {
+            Update::Started {
+                run,
+                info,
+                warnings,
+            } => {
+                for warning in &warnings {
+                    eprintln!("{warning}");
+                }
+                eprintln!("run {run}");
+                runs.insert(run, info);
+                continue;
             }
-            shown_step = Some(step);
+            Update::Ended { run, outcome } if run == live.id() => return Ok(outcome),
+            Update::Ended { .. } => continue,
+            Update::Event { run, step, event } => (run, step, event),
+        };
+        let info = &runs[&run];
+        let position = info.steps.iter().position(|known| known.name == step);
+        let now = Some((run.clone(), step));
+        if (info.steps.len() > 1 || runs.len() > 1) && shown != now {
+            if let Some(step) = position.map(|at| &info.steps[at]) {
+                let agent = info.agent.as_deref().unwrap_or_default();
+                eprintln!("\n{agent} {}  {}", step.name, model_name(step));
+            }
+            shown = now;
         }
+        let is_answer = run == live.id() && position.is_some_and(|at| at + 1 == info.steps.len());
         match event {
-            Event::Finished { outcome } => last = Some(outcome),
-            Event::Text { text } if run.is_last_step() => println!("{text}"),
+            Event::Text { text } if is_answer => println!("{text}"),
             Event::Text { text } => eprintln!("{text}"),
+            Event::Finished { .. } => {}
             Event::PermissionRequested { id, tool, input } => {
                 if interactive {
-                    ask(id, format!("Allow {tool} {input}? [y/N] "), answers.clone());
+                    let question = format!("Allow {tool} {input}? [y/N] ");
+                    ask(run, id, question, answers.clone());
                 } else {
                     eprintln!("denied {tool}: nobody is here to approve it");
-                    run.answer(id, false);
+                    live.answer(&run, &id, false);
                 }
             }
             other => {
@@ -191,15 +209,21 @@ async fn follow(mut run: AgentRun, steps: &[Step], interactive: bool) -> Result<
     }
 }
 
+struct Answer {
+    run: String,
+    id: String,
+    allow: bool,
+}
+
 /// Reading a line cannot be cancelled, so it has its own thread: Ctrl+C still
 /// works while the question is open.
-fn ask(id: String, question: String, answers: mpsc::UnboundedSender<(String, bool)>) {
+fn ask(run: String, id: String, question: String, answers: mpsc::UnboundedSender<Answer>) {
     thread::spawn(move || {
         eprint!("{question}");
         let _ = io::stderr().flush();
         let mut line = String::new();
         let _ = io::stdin().read_line(&mut line);
-        let yes = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-        let _ = answers.send((id, yes));
+        let allow = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        let _ = answers.send(Answer { run, id, allow });
     });
 }

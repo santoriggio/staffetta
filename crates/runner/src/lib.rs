@@ -3,6 +3,8 @@
 //! The command line and the terminal interface both start agents through a
 //! [`Harness`].
 
+mod desk;
+mod live;
 mod run;
 
 use std::collections::BTreeMap;
@@ -20,7 +22,12 @@ use staffetta_core::project::{Project, System};
 use staffetta_core::runlog::RunLog;
 use staffetta_tools::{SERVER_NAME, Tool};
 
-pub use run::{AgentRun, StepEvent};
+use desk::Desk;
+use run::AgentRun;
+
+pub use desk::ask;
+pub use live::{Live, Update};
+pub use run::StepEvent;
 
 /// One prompt, ready to run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +46,9 @@ pub struct Step {
 pub struct RunInfo {
     /// `None` for a prompt given on the command line.
     pub agent: Option<String>,
+    /// The run that started this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub request: String,
     pub steps: Vec<Step>,
 }
@@ -64,11 +74,16 @@ pub enum StartError {
 #[derive(Debug, Clone)]
 pub struct Harness {
     project: Project,
+    /// Replaced in tests.
+    adapters: fn(&System) -> Option<Box<dyn Adapter>>,
 }
 
 impl Harness {
     pub fn new(project: Project) -> Self {
-        Self { project }
+        Self {
+            project,
+            adapters: adapter_for,
+        }
     }
 
     pub fn project(&self) -> &Project {
@@ -87,7 +102,7 @@ impl Harness {
     }
 
     pub fn adapter(&self, name: &str) -> Result<Box<dyn Adapter>, String> {
-        adapter_for(self.system(name)?)
+        (self.adapters)(self.system(name)?)
             .ok_or_else(|| format!("Staffetta cannot start \"{name}\" yet"))
     }
 
@@ -186,11 +201,31 @@ impl Harness {
     }
 
     /// Checks and starts a run. Must be called inside a Tokio runtime.
-    pub async fn start(&self, info: RunInfo) -> Result<AgentRun, StartError> {
+    pub async fn launch(&self, info: RunInfo) -> Result<Live, StartError> {
+        Live::start(self.clone(), info).await
+    }
+
+    async fn start(&self, mut info: RunInfo) -> Result<AgentRun, StartError> {
+        if info.parent.is_some() {
+            // One level is enough, and agents cannot call each other for ever.
+            for step in &mut info.steps {
+                step.tools.retain(|tool| tool != Tool::RunAgent.name());
+            }
+        }
         let Findings { problems, warnings } = self.check(&info.steps).await;
         if !problems.is_empty() {
             return Err(StartError::Problems(problems));
         }
+        let log = RunLog::create(&self.project.runs_folder(), &info)?;
+        let runs_agents = info.steps.iter().any(|step| {
+            let tool = Tool::RunAgent.name();
+            step.tools.iter().any(|name| name == tool)
+        });
+        let desk = if runs_agents {
+            Some(Desk::open(log.folder()).await?)
+        } else {
+            None
+        };
         let mut steps = Vec::new();
         for step in &info.steps {
             let adapter = self
@@ -204,30 +239,34 @@ impl Harness {
                 options: step.options.clone(),
                 instructions: step.instructions.clone(),
                 builtin_tools: builtin,
-                tool_servers: self.tool_servers(&own)?,
+                tool_servers: self.tool_servers(&own, log.folder())?,
             });
         }
-        let log = RunLog::create(&self.project.runs_folder(), &info)?;
         let cwd = self.project.root().to_owned();
-        Ok(AgentRun::new(steps, info.request, cwd, log, warnings))
+        Ok(AgentRun::new(steps, info.request, cwd, log, desk, warnings))
     }
 
     /// Staffetta itself, which every CLI starts to reach the tools.
-    fn tool_servers(&self, tools: &[String]) -> io::Result<Vec<ToolServer>> {
+    fn tool_servers(&self, tools: &[String], run_folder: &Path) -> io::Result<Vec<ToolServer>> {
         if tools.is_empty() {
             return Ok(Vec::new());
         }
-        let root = self
-            .project
-            .root()
-            .to_str()
-            .ok_or_else(|| io::Error::other("the path of the project is not valid text"))?;
+        let text = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::other("the path of the project is not valid text"))
+        };
+        let mut args = ["tools", "--allow", &tools.join(",")]
+            .map(str::to_owned)
+            .to_vec();
+        args.extend(["--project".to_owned(), text(self.project.root())?]);
+        if tools.iter().any(|tool| tool == Tool::RunAgent.name()) {
+            args.extend(["--desk".to_owned(), text(&desk::address_file(run_folder))?]);
+        }
         Ok(vec![ToolServer {
             name: SERVER_NAME.to_owned(),
             command: env::current_exe()?,
-            args: ["tools", "--project", root, "--allow", &tools.join(",")]
-                .map(str::to_owned)
-                .to_vec(),
+            args,
         }])
     }
 }
@@ -319,10 +358,11 @@ mod tests {
         assert_eq!(harness.check(&[step("claude")]).await, Findings::default());
         let info = RunInfo {
             agent: None,
+            parent: None,
             request: "x".to_owned(),
             steps: vec![step("claude"), step("other")],
         };
-        let error = harness.start(info).await.err().unwrap().to_string();
+        let error = harness.launch(info).await.err().unwrap().to_string();
         assert!(error.contains("no system is called \"other\""), "{error}");
         assert!(!dir.path().join(".staffetta/runs").exists());
     }

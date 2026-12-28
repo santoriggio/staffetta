@@ -11,6 +11,8 @@ use staffetta_core::adapter::{
 };
 use staffetta_core::runlog::RunLog;
 
+use crate::desk::{Call, Desk};
+
 /// A step with all it needs to start.
 pub(crate) struct Ready {
     pub name: String,
@@ -33,13 +35,15 @@ pub struct StepEvent {
 }
 
 /// Dropping it stops the run.
-pub struct AgentRun {
+pub(crate) struct AgentRun {
     waiting: VecDeque<Ready>,
     request: String,
     cwd: PathBuf,
     log: RunLog,
     /// What could not be checked before starting.
     pub warnings: Vec<String>,
+    /// Open if some step can run other agents.
+    desk: Option<Desk>,
     current: Option<(String, Session)>,
     /// Name and answer of the step before.
     previous: Option<(String, String)>,
@@ -53,6 +57,7 @@ impl AgentRun {
         request: String,
         cwd: PathBuf,
         log: RunLog,
+        desk: Option<Desk>,
         warnings: Vec<String>,
     ) -> Self {
         Self {
@@ -61,6 +66,7 @@ impl AgentRun {
             cwd,
             log,
             warnings,
+            desk,
             current: None,
             previous: None,
             stopping: false,
@@ -72,9 +78,19 @@ impl AgentRun {
         self.log.id()
     }
 
-    /// Whether the step in progress gives the answer of the whole run.
-    pub fn is_last_step(&self) -> bool {
-        self.waiting.is_empty()
+    /// The next request to run another agent. Waits for ever if there cannot
+    /// be one, and can be cancelled without losing calls.
+    pub fn next_call(&mut self) -> impl Future<Output = Call> + use<> {
+        let calls = self.desk.as_ref().map(Desk::calls);
+        async move {
+            match calls {
+                Some(calls) => match calls.lock().await.recv().await {
+                    Some(call) => call,
+                    None => std::future::pending().await,
+                },
+                None => std::future::pending().await,
+            }
+        }
     }
 
     /// The next event, already logged, or `None` when the run is over. Can be
@@ -244,7 +260,14 @@ mod tests {
             })
             .collect();
         let log = RunLog::create(dir, &"info").unwrap();
-        AgentRun::new(steps, "fix it".to_owned(), dir.to_owned(), log, Vec::new())
+        AgentRun::new(
+            steps,
+            "fix it".to_owned(),
+            dir.to_owned(),
+            log,
+            None,
+            Vec::new(),
+        )
     }
 
     /// The outcome of each step that ran.

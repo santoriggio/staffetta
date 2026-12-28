@@ -16,9 +16,9 @@ pub struct Arguments {
     limit: Option<usize>,
 }
 
-pub fn describe() -> (&'static str, Value, Value) {
+pub fn describe() -> (String, Value, Value) {
     (
-        "List the files of the project, leaving out those that git ignores.",
+        "List the files of the project, leaving out those that git ignores.".to_owned(),
         json!({
             "path": {"type": "string", "description": "Folder to list. The whole project if left out."},
             "glob": {"type": "string", "description": "Only matching files, such as *.rs or src/**/test_*.py."},

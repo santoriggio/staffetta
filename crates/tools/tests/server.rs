@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use staffetta_tools::{Tool, Toolbox, server};
+use staffetta_tools::{Host, Tool, Toolbox, server};
 use tempfile::TempDir;
 
 struct Project {
@@ -229,4 +229,37 @@ fn knowledge_lists_reads_and_searches_notes() {
 #[test]
 fn a_missing_project_is_an_error() {
     assert!(Toolbox::new(Path::new("/no/such/folder"), Path::new("x"), vec![]).is_err());
+}
+
+struct Echo;
+
+impl Host for Echo {
+    fn agents(&self) -> Vec<(String, String)> {
+        vec![("explorer".to_owned(), "Finds files".to_owned())]
+    }
+
+    fn run(&self, agent: &str, request: &str) -> Result<String, String> {
+        Ok(format!("{agent}: {request}"))
+    }
+}
+
+#[test]
+fn run_agent_names_the_agents_and_passes_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let toolbox = Toolbox::new(dir.path(), dir.path(), vec![Tool::RunAgent])
+        .unwrap()
+        .with_host(Echo);
+    let call = |agent: &str| {
+        json!({"id": 1, "method": "tools/call", "params": {"name": "run_agent",
+            "arguments": {"agent": agent, "request": "look"}}})
+    };
+    let list = json!({"id": 1, "method": "tools/list"});
+    let input = format!("{list}\n{}\n{}\n", call("explorer"), call("other"));
+    let mut output = Vec::new();
+    server::serve(&toolbox, input.as_bytes(), &mut output).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert!(lines[0].contains("- explorer: Finds files"), "{output}");
+    assert!(lines[1].contains("explorer: look"), "{output}");
+    assert!(lines[2].contains("\"isError\":true"), "{output}");
 }

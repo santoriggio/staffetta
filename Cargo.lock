@@ -821,6 +821,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "staffetta"
 version = "0.1.0"
 dependencies = [
@@ -867,7 +877,9 @@ dependencies = [
 name = "staffetta-runner"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "serde",
+ "serde_json",
  "staffetta-adapters",
  "staffetta-core",
  "staffetta-tools",
@@ -985,6 +997,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
+ "socket2",
  "tokio-macros",
  "windows-link 0.101.0",
 ]

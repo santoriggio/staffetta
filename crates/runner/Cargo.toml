@@ -11,11 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.4.4"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 staffetta-adapters.workspace = true
 staffetta-core.workspace = true
 staffetta-tools.workspace = true
 thiserror = "2.0.25"
+tokio = { version = "1.55.1", features = ["net", "io-util", "macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

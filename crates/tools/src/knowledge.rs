@@ -15,9 +15,10 @@ pub struct Arguments {
     search: Option<String>,
 }
 
-pub fn describe() -> (&'static str, Value, Value) {
+pub fn describe() -> (String, Value, Value) {
     (
-        "Read the team's notes and rules for this project. Without arguments, lists them.",
+        "Read the team's notes and rules for this project. Without arguments, lists them."
+            .to_owned(),
         json!({
             "note": {"type": "string", "description": "Name of the note to read, as listed."},
             "search": {"type": "string", "description": "Regular expression to look for in every note."},

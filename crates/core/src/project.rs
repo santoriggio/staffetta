@@ -38,6 +38,25 @@ command = "claude"
 system = "claude"
 "#;
 
+/// The agent you chat with.
+pub const ORCHESTRATOR: &str = "orchestrator";
+
+const ORCHESTRATOR_FILE: &str = r#"description = "Talks with you and hands work to the other agents"
+tools = ["files", "read", "search", "knowledge", "run_agent"]
+"#;
+
+const ORCHESTRATOR_PROMPT: &str = "\
+You are the orchestrator of this project: the user talks with you.
+
+Answer simple questions yourself, looking at the project when you need to. When
+one of the agents you can run fits the work better, say which one you are running
+and why in one short sentence, then run it. Give it everything it needs, because
+it does not see this conversation. Then tell the user what came out of it.
+
+Never say that something was done or checked unless you or an agent did it.
+Be brief. Write in the language of the user.
+";
+
 const STARTER_GITIGNORE: &str = "/runs/\n/cache/\n";
 
 #[derive(Debug, thiserror::Error)]
@@ -226,7 +245,28 @@ impl Project {
             let path = folder.join(name);
             fs::write(&path, text).map_err(io(&path))?;
         }
-        Self::open(root)
+        let project = Self::open(root)?;
+        project.ensure_orchestrator()?;
+        Ok(project)
+    }
+
+    /// Creates the starter orchestrator if there is none. Returns whether it
+    /// did. An existing one is the user's, whatever it holds.
+    pub fn ensure_orchestrator(&self) -> Result<bool, ProjectError> {
+        let folder = self.agents_folder().join(ORCHESTRATOR);
+        if folder.exists() {
+            return Ok(false);
+        }
+        let write = || {
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("agent.toml"), ORCHESTRATOR_FILE)?;
+            fs::write(folder.join("1-answer.md"), ORCHESTRATOR_PROMPT)
+        };
+        write().map_err(|source| ProjectError::Io {
+            path: folder.clone(),
+            source,
+        })?;
+        Ok(true)
     }
 
     pub fn root(&self) -> &Path {
@@ -283,6 +323,18 @@ mod tests {
         assert!(project.folder().join("agents").is_dir());
         let ignored = fs::read_to_string(project.folder().join(".gitignore")).unwrap();
         assert!(ignored.contains("/runs/"));
+    }
+
+    #[test]
+    fn the_starter_orchestrator_is_valid_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::init(dir.path()).unwrap();
+        let agent = crate::agent::load(&project.agents_folder(), ORCHESTRATOR).unwrap();
+        assert!(agent.tools.contains(&"run_agent".to_owned()));
+        let prompt = project.agents_folder().join("orchestrator/1-answer.md");
+        fs::write(&prompt, "Mine.").unwrap();
+        assert!(!project.ensure_orchestrator().unwrap());
+        assert_eq!(fs::read_to_string(prompt).unwrap(), "Mine.");
     }
 
     #[test]

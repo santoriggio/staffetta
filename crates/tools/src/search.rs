@@ -47,11 +47,12 @@ impl Arguments {
     }
 }
 
-pub fn describe() -> (&'static str, Value, Value) {
+pub fn describe() -> (String, Value, Value) {
     (
         "Search the contents of the project, leaving out files that git ignores. Shows matching \
          lines grouped by file, then how many matches the remaining files have. Lower case \
-         patterns match any case.",
+         patterns match any case."
+            .to_owned(),
         json!({
             "pattern": {"type": "string", "description": "Regular expression, matched line by line."},
             "path": {"type": "string", "description": "File or folder to search. The whole project if left out."},

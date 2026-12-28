@@ -75,6 +75,9 @@ pub fn show(project: &Project, id: Option<String>) -> Result<()> {
     if let Some(agent) = &run.agent {
         println!("agent    {agent}");
     }
+    if let Some(parent) = &run.parent {
+        println!("started by {parent}");
+    }
     println!("request  {}", run.request.trim_end());
     let start = entries.first().map(|entry| entry.at);
     let mut shown_step = None;

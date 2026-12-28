@@ -73,7 +73,7 @@ async fn execute(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init => unreachable!("handled above"),
         Command::Check => return check::run(&harness).await,
-        Command::Tools(args) => tools::serve(project, args)?,
+        Command::Tools(args) => tools::serve(&harness, args)?,
         Command::Models(args) => models::show(&harness, args).await?,
         Command::Run(args) => return run::prompt(&harness, args).await,
         Command::Try(args) => return run::agent(&harness, args).await,
