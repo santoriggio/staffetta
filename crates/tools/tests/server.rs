@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use staffetta_tools::{Host, Tool, Toolbox, server};
+use staffetta_tools::{Custom, Host, Tool, Toolbox, Work, server};
 use tempfile::TempDir;
 
 struct Project {
@@ -234,12 +234,12 @@ fn a_missing_project_is_an_error() {
 struct Echo;
 
 impl Host for Echo {
-    fn agents(&self) -> Vec<(String, String)> {
+    fn list(&self, _: Work) -> Vec<(String, String)> {
         vec![("explorer".to_owned(), "Finds files".to_owned())]
     }
 
-    fn run(&self, agent: &str, request: &str) -> Result<String, String> {
-        Ok(format!("{agent}: {request}"))
+    fn run(&self, work: Work, name: &str, request: &str) -> Result<String, String> {
+        Ok(format!("{work:?} {name}: {request}"))
     }
 }
 
@@ -260,6 +260,33 @@ fn run_agent_names_the_agents_and_passes_the_request() {
     let output = String::from_utf8(output).unwrap();
     let lines: Vec<_> = output.lines().collect();
     assert!(lines[0].contains("- explorer: Finds files"), "{output}");
-    assert!(lines[1].contains("explorer: look"), "{output}");
+    assert!(lines[1].contains("Agent explorer: look"), "{output}");
     assert!(lines[2].contains("\"isError\":true"), "{output}");
+}
+
+#[test]
+fn tools_of_the_user_are_offered_like_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let toolbox = Toolbox::new(dir.path(), dir.path(), vec![])
+        .unwrap()
+        .with_custom(vec![Custom {
+            name: "issues".to_owned(),
+            description: "Finds issues".to_owned(),
+            schema: json!({"type": "object"}),
+            read_only: true,
+            run: Box::new(|arguments| Ok(format!("got {arguments}"))),
+        }]);
+    let list = json!({"id": 1, "method": "tools/list"});
+    let call = json!({"id": 2, "method": "tools/call",
+        "params": {"name": "issues", "arguments": {"a": 1}}});
+    let mut output = Vec::new();
+    server::serve(
+        &toolbox,
+        format!("{list}\n{call}\n").as_bytes(),
+        &mut output,
+    )
+    .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("Finds issues"), "{output}");
+    assert!(output.contains(r#"got {\"a\":1}"#), "{output}");
 }

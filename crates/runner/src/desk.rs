@@ -1,7 +1,7 @@
 //! How a running agent asks for another one.
 //!
-//! The `run_agent` tool lives in a process started by the CLI. It must not run
-//! the agent itself: only the main process can show what happens and ask the
+//! The `run_agent` and `run_flow` tools live in a process started by the CLI,
+//! which must not run the agent itself: only the main process can show what happens and ask the
 //! user for permission. So it passes the call on, over a local connection. A
 //! file in the folder of the run says where to connect, and holds a password
 //! so that nobody else can.
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use staffetta_tools::Work;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -29,16 +30,18 @@ struct Address {
 #[derive(Serialize, Deserialize)]
 struct Asked {
     password: String,
-    agent: String,
+    work: Work,
+    name: String,
     request: String,
 }
 
-/// A request to run another agent.
+/// A request to run another agent or a flow.
 #[derive(Debug)]
 pub(crate) struct Call {
-    pub agent: String,
+    pub work: Work,
+    pub name: String,
     pub request: String,
-    /// Takes the agent's answer, or why there is none.
+    /// Takes the answer, or why there is none.
     pub reply: oneshot::Sender<Result<String, String>>,
 }
 
@@ -106,7 +109,8 @@ async fn receive(stream: tokio::net::TcpStream, password: String, calls: mpsc::S
     }
     let (reply, answer) = oneshot::channel();
     let call = Call {
-        agent: asked.agent,
+        work: asked.work,
+        name: asked.name,
         request: asked.request,
         reply,
     };
@@ -121,14 +125,15 @@ async fn receive(stream: tokio::net::TcpStream, password: String, calls: mpsc::S
     let _ = output.write_all(&answer).await;
 }
 
-/// Asks the main process to run an agent, and waits for its answer.
-pub fn ask(address_file: &Path, agent: &str, request: &str) -> Result<String, String> {
+/// Asks the main process to run something, and waits for its answer.
+pub fn ask(address_file: &Path, work: Work, name: &str, request: &str) -> Result<String, String> {
     let talk = || -> io::Result<Result<String, String>> {
         let address: Address = serde_json::from_slice(&fs::read(address_file)?)?;
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, address.port))?;
         let mut line = serde_json::to_vec(&Asked {
             password: address.password,
-            agent: agent.to_owned(),
+            work,
+            name: name.to_owned(),
             request: request.to_owned(),
         })?;
         line.push(b'\n');
@@ -159,11 +164,11 @@ mod tests {
         let file = address_file(dir.path());
         let asking = tokio::task::spawn_blocking({
             let file = file.clone();
-            move || ask(&file, "explorer", "find\nit")
+            move || ask(&file, Work::Agent, "explorer", "find\nit")
         });
         let call = desk.calls().lock().await.recv().await.unwrap();
         assert_eq!(
-            (call.agent.as_str(), call.request.as_str()),
+            (call.name.as_str(), call.request.as_str()),
             ("explorer", "find\nit")
         );
         call.reply.send(Ok("here".to_owned())).unwrap();
@@ -180,7 +185,7 @@ mod tests {
         let mut address: Address = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         address.password = "guess".to_owned();
         fs::write(&file, serde_json::to_vec(&address).unwrap()).unwrap();
-        let asked = tokio::task::spawn_blocking(move || ask(&file, "explorer", "x"));
+        let asked = tokio::task::spawn_blocking(move || ask(&file, Work::Agent, "explorer", "x"));
         assert!(asked.await.unwrap().is_err());
     }
 }

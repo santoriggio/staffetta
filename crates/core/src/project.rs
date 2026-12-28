@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 pub const FOLDER: &str = ".staffetta";
 pub const CONFIG_FILE: &str = "staffetta.toml";
@@ -42,15 +43,15 @@ system = "claude"
 pub const ORCHESTRATOR: &str = "orchestrator";
 
 const ORCHESTRATOR_FILE: &str = r#"description = "Talks with you and hands work to the other agents"
-tools = ["files", "read", "search", "knowledge", "run_agent"]
+tools = ["files", "read", "search", "knowledge", "run_agent", "run_flow"]
 "#;
 
 const ORCHESTRATOR_PROMPT: &str = "\
 You are the orchestrator of this project: the user talks with you.
 
 Answer simple questions yourself, looking at the project when you need to. When
-one of the agents you can run fits the work better, say which one you are running
-and why in one short sentence, then run it. Give it everything it needs, because
+one of the agents or flows you can run fits the work better, say which one you
+are running and why in one short sentence, then run it. Give it everything it needs, because
 it does not see this conversation. Then tell the user what came out of it.
 
 Never say that something was done or checked unless you or an agent did it.
@@ -183,6 +184,47 @@ pub fn is_valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Names of the `.toml` files in a folder, sorted.
+pub fn list_files(folder: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let file = entry?.file_name().to_string_lossy().into_owned();
+        // Hidden ones are left by editors and by macOS.
+        if let Some(name) = file.strip_suffix(".toml")
+            && !name.starts_with('.')
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// Reads `NAME.toml`, which holds one `what`.
+pub(crate) fn load_file<T: DeserializeOwned>(
+    folder: &Path,
+    what: &str,
+    name: &str,
+) -> Result<T, Vec<String>> {
+    // Names also come from the command line: never leave the folder.
+    if !is_valid_name(name) {
+        return Err(vec![format!(
+            "{what} name \"{name}\" may only contain letters, digits, - and _"
+        )]);
+    }
+    let text = fs::read_to_string(folder.join(format!("{name}.toml"))).map_err(|error| {
+        vec![match error.kind() {
+            io::ErrorKind::NotFound => format!("there is no {what} \"{name}\""),
+            _ => error.to_string(),
+        }]
+    })?;
+    toml::from_str(&text).map_err(|error| vec![error.to_string()])
+}
+
 /// A project with a valid `.staffetta` folder.
 #[derive(Debug, Clone)]
 pub struct Project {
@@ -283,6 +325,14 @@ impl Project {
 
     pub fn agents_folder(&self) -> PathBuf {
         self.folder().join("agents")
+    }
+
+    pub fn flows_folder(&self) -> PathBuf {
+        self.folder().join("flows")
+    }
+
+    pub fn tools_folder(&self) -> PathBuf {
+        self.folder().join("tools")
     }
 
     /// Notes and rules shared by every agent.

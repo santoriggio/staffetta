@@ -159,7 +159,7 @@ impl AgentRun {
 
     fn start(&self, ready: Ready) -> Result<Session, String> {
         let explain = |error: AdapterError| error.to_string();
-        let prompt = self.prompt()?;
+        let prompt = handoff(&self.request, self.previous.as_ref())?;
         // Each step has its own folder, because adapters reuse file names.
         let scratch = self.log.folder().join(&ready.name);
         fs::create_dir_all(&scratch).map_err(|error| explain(error.into()))?;
@@ -177,20 +177,23 @@ impl AgentRun {
             })
             .map_err(explain)
     }
+}
 
-    /// The request, then the answer of the step before. Not the conversation:
-    /// systems do not share one.
-    fn prompt(&self) -> Result<String, String> {
-        match &self.previous {
-            None => Ok(self.request.clone()),
-            Some((step, answer)) if answer.is_empty() => {
-                Err(format!("{step} gave no answer to hand over"))
-            }
-            Some((step, answer)) => Ok(format!(
-                "<request>\n{}\n</request>\n\n<handoff from=\"{step}\">\n{answer}\n</handoff>",
-                self.request.trim()
-            )),
+/// The request, then the answer of the step before. Not the conversation:
+/// systems do not share one.
+pub(crate) fn handoff(
+    request: &str,
+    previous: Option<&(String, String)>,
+) -> Result<String, String> {
+    match previous {
+        None => Ok(request.to_owned()),
+        Some((step, answer)) if answer.is_empty() => {
+            Err(format!("{step} gave no answer to hand over"))
         }
+        Some((step, answer)) => Ok(format!(
+            "<request>\n{}\n</request>\n\n<handoff from=\"{step}\">\n{answer}\n</handoff>",
+            request.trim()
+        )),
     }
 }
 

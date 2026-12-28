@@ -61,10 +61,11 @@ other agents, and you see what each of them does while it happens.
   creates one and `m` changes its model.
 - `/model explorer 2-select` chooses the model and options of one prompt. The
   lists come from each system, and the choice is written in the prompt's file.
+- `/flows` lists the flows, and `/flow fix the dates are wrong` runs the flow `fix`.
 - `ctrl+o` opens the full answer an agent handed over.
 - `esc` interrupts, and what you write in the meantime is sent afterwards.
 
-When an agent asks for permission, the question appears above the footer.
+When an agent asks for permission or a flow has a question, the question appears above the footer.
 
 Each message starts the orchestrator again with the conversation so far, up to
 about 60 KB. That is what lets you change its model, or even its system, in the
@@ -109,6 +110,75 @@ receive your request and the answer of the prompt before, not the conversation.
 
 `staffetta check` finds missing notes, models and options that do not exist, and
 other mistakes, without running any model.
+
+## Flows
+
+A flow is a file in `.staffetta/flows/`. The simplest is a list of agents, each
+receiving the request and the answer of the one before:
+
+    # .staffetta/flows/fix.toml
+    description = "Finds what is wrong, plans and fixes it"
+
+    [[steps]]
+    agent = "explorer"
+
+    [[steps]]
+    agent = "planner"
+
+    [[steps]]
+    agent = "coder"
+    ask = "Go on with this plan?"
+
+`ask` is a question for you before the step. A no ends the flow. Run it with
+`staffetta flow fix "the dates are wrong"`, from the interface, or let the
+orchestrator do it: it needs the tool `run_flow`.
+
+When a list is not enough, a flow can be your own program, in any language:
+
+    description = "Asks two agents and compares them"
+    command = ["python3", ".staffetta/flows/compare.py"]
+
+It talks with Staffetta in JSON, one message per line. It reads:
+
+    {"type": "start", "request": "…"}
+    {"type": "answer", "id": 1, "ok": true, "text": "…"}
+
+and it writes:
+
+    {"type": "run", "id": 1, "agent": "explorer", "request": "…"}
+    {"type": "ask", "id": 2, "question": "Go on?"}
+    {"type": "say", "text": "shown to the user"}
+    {"type": "done", "text": "the answer of the flow"}
+
+It can run several agents at the same time: the `id` is yours, and tells the
+answers apart. For a question, `ok` is the user's yes or no. Flush after each
+line, and use standard error for anything that is not a message. There is a
+complete example [in Rust](crates/runner/examples/flow.rs).
+
+## Your tools
+
+Any program can be a tool. Describe it in `.staffetta/tools/`:
+
+    # .staffetta/tools/issues.toml
+    description = "Finds issues in our tracker"
+    command = ["python3", ".staffetta/tools/issues.py"]
+    read_only = true        # false if left out
+    timeout_seconds = 60
+
+    [parameters.query]
+    description = "Words to look for"
+
+    [parameters.limit]
+    type = "integer"        # string, integer, number or boolean
+    description = "How many at most"
+    required = false
+
+Then add `issues` to the tools of an agent. The program starts at the root of the
+project, receives the arguments as one line of JSON on standard input, and what
+it prints is the answer. If it fails, the agent reads its errors.
+
+Flows and tools run with your permissions, like any script. Read them before you
+use a `.staffetta` folder written by somebody else.
 
 ## Models
 

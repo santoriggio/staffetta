@@ -25,7 +25,7 @@ struct Cli {
 enum Command {
     /// Create a .staffetta folder here
     Init,
-    /// Check the configuration and every agent. Runs no model
+    /// Check the configuration, agents, flows and tools. Runs no model
     Check,
     /// List the models of each system and their options
     Models(models::Args),
@@ -36,6 +36,8 @@ enum Command {
     Run(run::PromptArgs),
     /// Run one agent
     Try(run::AgentArgs),
+    /// Run one flow
+    Flow(run::FlowArgs),
     /// List the logged runs, newest first
     Runs,
     /// Show the log of a run
@@ -85,6 +87,7 @@ async fn execute(command: Option<Command>) -> Result<ExitCode> {
         Command::Models(args) => models::show(&harness, args).await?,
         Command::Run(args) => return run::prompt(&harness, args).await,
         Command::Try(args) => return run::agent(&harness, args).await,
+        Command::Flow(args) => return run::flow(&harness, args).await,
         Command::Runs => log::list(project)?,
         Command::Log { id } => log::show(project, id)?,
     }

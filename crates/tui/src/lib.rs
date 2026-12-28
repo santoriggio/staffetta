@@ -23,8 +23,9 @@ use crossterm::execute;
 use crossterm::terminal::supports_keyboard_enhancement;
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
-use staffetta_core::agent::{self, ModelChoice};
+use staffetta_core::agent::{self, Agent, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
+use staffetta_core::flow::Flow;
 use staffetta_core::project::ORCHESTRATOR;
 use staffetta_runner::{Harness, Live, RunInfo};
 use tokio::sync::mpsc;
@@ -54,6 +55,7 @@ pub async fn run(harness: Harness) -> Result<()> {
         systems,
         list_agents(&harness),
     );
+    app.set_flows(list_flows(&harness));
     if created {
         app.chat.note(format!(
             "Created .staffetta/agents/{ORCHESTRATOR}/: it is yours to edit."
@@ -108,6 +110,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                     live = None;
                     // Agents may have changed files, their own included.
                     app.set_agents(list_agents(harness));
+                    app.set_flows(list_flows(harness));
                     app.finished()
                 }
             },
@@ -159,6 +162,15 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                 let (harness, sender) = (harness.clone(), sender.clone());
                 tokio::spawn(async move {
                     let _ = sender.send(Message::Started(start(&harness, request).await));
+                });
+            }
+            Some(Action::RunFlow { name, request }) => {
+                stop_at_start = false;
+                let (harness, sender) = (harness.clone(), sender.clone());
+                tokio::spawn(async move {
+                    let started = harness.launch_flow(&name, request).await;
+                    let started = started.map_err(|error| error.to_string());
+                    let _ = sender.send(Message::Started(started));
                 });
             }
             Some(Action::LoadModels) => {
@@ -213,6 +225,7 @@ async fn start(harness: &Harness, request: String) -> Result<Live, String> {
     let agent = harness.agent(ORCHESTRATOR).map_err(problems)?;
     let info = RunInfo {
         agent: Some(ORCHESTRATOR.to_owned()),
+        flow: None,
         parent: None,
         request,
         steps: harness.steps(&agent).map_err(problems)?,
@@ -223,7 +236,17 @@ async fn start(harness: &Harness, request: String) -> Result<Live, String> {
         .map_err(|error| error.to_string())
 }
 
-fn list_agents(harness: &Harness) -> Vec<Listed> {
+fn list_flows(harness: &Harness) -> Vec<Listed<Flow>> {
+    let names = harness.flows().unwrap_or_default().into_iter();
+    names
+        .map(|name| {
+            let flow = harness.flow(&name);
+            (name, flow)
+        })
+        .collect()
+}
+
+fn list_agents(harness: &Harness) -> Vec<Listed<Agent>> {
     let names = harness.agents().unwrap_or_default();
     names
         .into_iter()

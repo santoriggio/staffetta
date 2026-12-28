@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use staffetta_core::adapter::Event;
 use staffetta_core::agent::{Agent, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
+use staffetta_core::flow::Flow;
 use staffetta_core::project::ORCHESTRATOR;
 use staffetta_runner::Update;
 
@@ -16,9 +17,11 @@ use crate::input::Input;
 use crate::picker::{Picker, Request};
 use crate::text::preview;
 
-pub const COMMANDS: [(&str, &str); 5] = [
+pub const COMMANDS: [(&str, &str); 7] = [
     ("/agents", "See the agents, their prompts and models"),
     ("/model", "Choose a model: /model [agent] [prompt]"),
+    ("/flows", "See the flows"),
+    ("/flow", "Run a flow: /flow name request"),
     ("/clear", "Start a new conversation"),
     ("/help", "Show the keys"),
     ("/quit", "Leave Staffetta"),
@@ -37,6 +40,10 @@ const QUIT_WINDOW: Duration = Duration::from_secs(2);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Send(String),
+    RunFlow {
+        name: String,
+        request: String,
+    },
     Stop,
     Answer {
         run: String,
@@ -56,12 +63,18 @@ pub struct Permission {
     pub question: String,
 }
 
-/// An agent as listed, or what is wrong with it.
-pub type Listed = (String, Result<Agent, Vec<String>>);
+/// Something in the `.staffetta` folder, or what is wrong with it.
+pub type Listed<T> = (String, Result<T, Vec<String>>);
+
+#[derive(Debug, Default)]
+pub struct Flows {
+    pub list: Vec<Listed<Flow>>,
+    pub selected: usize,
+}
 
 #[derive(Debug, Default)]
 pub struct Agents {
-    pub list: Vec<Listed>,
+    pub list: Vec<Listed<Agent>>,
     pub selected: usize,
     /// The name being typed for a new agent.
     pub new_name: Option<Input>,
@@ -81,6 +94,7 @@ pub struct Reader {
 pub enum Screen {
     Chat,
     Agents,
+    Flows(Flows),
     Picker(Box<Picker>),
     Reader(Reader),
 }
@@ -89,6 +103,7 @@ pub struct App {
     pub project: String,
     systems: Vec<String>,
     pub agents: Agents,
+    flows: Vec<Listed<Flow>>,
     pub chat: Chat,
     pub input: Input,
     /// Lines from the bottom.
@@ -110,11 +125,12 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(project: String, systems: Vec<String>, agents: Vec<Listed>) -> Self {
+    pub fn new(project: String, systems: Vec<String>, agents: Vec<Listed<Agent>>) -> Self {
         let mut app = Self {
             project,
             systems,
             agents: Agents::default(),
+            flows: Vec::new(),
             chat: Chat::default(),
             input: Input::default(),
             scroll: 0,
@@ -133,7 +149,11 @@ impl App {
         app
     }
 
-    pub fn set_agents(&mut self, agents: Vec<Listed>) {
+    pub fn set_flows(&mut self, flows: Vec<Listed<Flow>>) {
+        self.flows = flows;
+    }
+
+    pub fn set_agents(&mut self, agents: Vec<Listed<Agent>>) {
         self.agents.list = agents;
         let last = self.agents.list.len().saturating_sub(1);
         self.agents.selected = self.agents.selected.min(last);
@@ -216,6 +236,15 @@ impl App {
                     question: format!("Allow {tool}?\n{input}"),
                 });
             }
+            Update::Event {
+                run,
+                event: Event::QuestionAsked { id, question },
+                ..
+            } => self.permissions.push_back(Permission {
+                run: run.clone(),
+                id: id.clone(),
+                question: question.clone(),
+            }),
             Update::Ended { run, .. } => self.permissions.retain(|asked| asked.run != *run),
             _ => {}
         }
@@ -284,6 +313,10 @@ impl App {
         match &mut self.screen {
             Screen::Chat => self.chat_key(key),
             Screen::Agents => self.agents_key(key),
+            Screen::Flows(_) => {
+                self.flows_key(key);
+                None
+            }
             Screen::Reader(_) => {
                 self.reader_key(key);
                 None
@@ -387,13 +420,23 @@ impl App {
         let mut words = text.split_whitespace();
         let name = words.next().unwrap_or_default();
         // A beginning is enough if only one command has it.
+        let is_whole = COMMANDS.iter().any(|(known, _)| *known == name);
         let mut matching = COMMANDS.iter().filter(|(known, _)| known.starts_with(name));
         let name = match (matching.next(), matching.next()) {
-            (Some((known, _)), None) => known,
+            (Some((known, _)), None) if !is_whole => known,
             _ => name,
         };
         match name {
             "/agents" => self.open(Screen::Agents),
+            "/flows" => {
+                let list = self.flows.clone();
+                self.open(Screen::Flows(Flows { list, selected: 0 }));
+            }
+            "/flow" => {
+                let flow = words.next().unwrap_or_default().to_owned();
+                let request = words.collect::<Vec<_>>().join(" ");
+                return self.run_flow(text, flow, request);
+            }
             "/model" => {
                 let agent = words.next().unwrap_or(ORCHESTRATOR);
                 return self.pick_model(agent, words.next());
@@ -410,6 +453,48 @@ impl App {
                 .error(format!("There is no command {name}. Try /help")),
         }
         None
+    }
+
+    fn run_flow(&mut self, text: &str, name: String, request: String) -> Option<Action> {
+        if self.working_since.is_some() {
+            self.chat
+                .error("An agent is still working: press esc to interrupt it first");
+            return None;
+        }
+        if !self.flows.iter().any(|(known, _)| *known == name) {
+            self.chat
+                .error(format!("There is no flow \"{name}\". See /flows"));
+            return None;
+        }
+        if request.is_empty() {
+            self.chat
+                .error(format!("Say what it has to do: /flow {name} request"));
+            return None;
+        }
+        self.send(text);
+        Some(Action::RunFlow { name, request })
+    }
+
+    fn flows_key(&mut self, key: KeyEvent) {
+        let Screen::Flows(flows) = &mut self.screen else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.back(),
+            KeyCode::Up => flows.selected = flows.selected.saturating_sub(1),
+            KeyCode::Down => {
+                let last = flows.list.len().saturating_sub(1);
+                flows.selected = (flows.selected + 1).min(last);
+            }
+            KeyCode::Enter => {
+                if let Some((name, Ok(_))) = flows.list.get(flows.selected) {
+                    let text = format!("/flow {name} ");
+                    self.back();
+                    self.input.set(&text);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn pick_model(&mut self, name: &str, prompt: Option<&str>) -> Option<Action> {
@@ -721,6 +806,29 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(write(&mut app, "/model explorer 9-x"), None);
         assert!(matches!(app.screen, Screen::Chat));
+    }
+
+    #[test]
+    fn a_flow_runs_from_its_screen() {
+        let mut app = app();
+        assert_eq!(write(&mut app, "/flow fix now"), None);
+        let flow = Flow {
+            name: "fix".to_owned(),
+            description: String::new(),
+            plan: staffetta_core::flow::Plan::Steps(Vec::new()),
+        };
+        app.set_flows(vec![("fix".to_owned(), Ok(flow))]);
+        write(&mut app, "/flows");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.input.text(), "/flow fix ");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let run = Action::RunFlow {
+            name: "fix".to_owned(),
+            request: "the dates".to_owned(),
+        };
+        assert_eq!(write(&mut app, "/flow fix the dates"), Some(run));
+        // One thing at a time.
+        assert_eq!(write(&mut app, "/flow fix again"), None);
     }
 
     #[test]

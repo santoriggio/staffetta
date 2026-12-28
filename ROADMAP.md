@@ -84,10 +84,10 @@ Linux and Windows.
 
 ## Epic 8: Flows and your tools
 
-- [ ] 8.1 Flows as a list of steps with approvals
-- [ ] 8.2 Flows as your own program
-- [ ] 8.3 Your tools: any program with JSON in and out
-- [ ] 8.4 Orchestrator lists and starts flows, `/flows`
+- [x] 8.1 Flows as a list of steps with approvals
+- [x] 8.2 Flows as your own program
+- [x] 8.3 Your tools: any program with JSON in and out
+- [x] 8.4 Orchestrator lists and starts flows, `/flows`
 
 ## Epic 9: Versions and evals
 

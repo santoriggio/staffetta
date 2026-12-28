@@ -3,6 +3,7 @@
 use std::pin::Pin;
 
 use staffetta_core::adapter::{Event, Outcome};
+use staffetta_tools::Work;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::desk::Call;
@@ -28,7 +29,7 @@ pub enum Update {
 }
 
 #[derive(Debug, Clone)]
-enum Command {
+pub(crate) enum Command {
     Answer {
         run: String,
         id: String,
@@ -48,23 +49,36 @@ pub struct Live {
 impl Live {
     pub(crate) async fn start(harness: Harness, info: RunInfo) -> Result<Self, StartError> {
         let run = harness.start(info.clone()).await?;
+        let (live, driver) = Self::new(harness, run.id());
+        tokio::spawn(async move { driver.drive(run, info).await });
+        Ok(live)
+    }
+
+    pub(crate) async fn start_flow(
+        harness: Harness,
+        name: &str,
+        request: String,
+    ) -> Result<Self, StartError> {
+        let (flow, info, log, warnings) = harness.start_flow(name, None, request).await?;
+        let (live, driver) = Self::new(harness, log.id());
+        tokio::spawn(async move { driver.play(flow, info, log, warnings).await });
+        Ok(live)
+    }
+
+    fn new(harness: Harness, run: &str) -> (Self, Driver) {
         let (sender, updates) = mpsc::channel(64);
         let (commands, _) = broadcast::channel(64);
         let live = Self {
-            run: run.id().to_owned(),
+            run: run.to_owned(),
             updates,
             commands: commands.clone(),
         };
-        tokio::spawn(async move {
-            Driver {
-                harness,
-                updates: sender,
-                commands,
-            }
-            .drive(run, info)
-            .await;
-        });
-        Ok(live)
+        let driver = Driver {
+            harness,
+            updates: sender,
+            commands,
+        };
+        (live, driver)
     }
 
     /// The id of the first run.
@@ -78,7 +92,8 @@ impl Live {
         self.updates.recv().await
     }
 
-    /// Answers an [`Event::PermissionRequested`] of the given run.
+    /// Answers an [`Event::PermissionRequested`] or an
+    /// [`Event::QuestionAsked`] of the given run.
     pub fn answer(&self, run: &str, id: &str, allow: bool) {
         let _ = self.commands.send(Command::Answer {
             run: run.to_owned(),
@@ -94,10 +109,10 @@ impl Live {
 }
 
 #[derive(Clone)]
-struct Driver {
-    harness: Harness,
-    updates: mpsc::Sender<Update>,
-    commands: broadcast::Sender<Command>,
+pub(crate) struct Driver {
+    pub harness: Harness,
+    pub updates: mpsc::Sender<Update>,
+    pub commands: broadcast::Sender<Command>,
 }
 
 impl Driver {
@@ -133,7 +148,7 @@ impl Driver {
                     call = run.next_call() => {
                         let driver = self.clone();
                         let parent = id.clone();
-                        children.spawn(async move { driver.child(parent, call).await });
+                        children.spawn(async move { driver.call(&parent, call).await });
                     }
                     event = run.next_event() => match event {
                         Ok(Some(StepEvent { step, event })) => {
@@ -163,15 +178,30 @@ impl Driver {
         })
     }
 
-    async fn child(&self, parent: String, call: Call) {
+    async fn call(&self, parent: &str, call: Call) {
+        let answer = match call.work {
+            Work::Agent => self.run_agent(parent, &call.name, call.request).await,
+            Work::Flow => self.run_flow(parent, &call.name, call.request).await,
+        };
+        let _ = call.reply.send(answer);
+    }
+
+    /// Runs an agent for the run `parent` and gives its answer.
+    pub async fn run_agent(
+        &self,
+        parent: &str,
+        name: &str,
+        request: String,
+    ) -> Result<String, String> {
         // A stop while it starts must not be missed.
         let mut commands = self.commands.subscribe();
         let start = async {
-            let agent = self.harness.agent(&call.agent)?;
+            let agent = self.harness.agent(name)?;
             let info = RunInfo {
-                agent: Some(call.agent.clone()),
-                parent: Some(parent),
-                request: call.request.clone(),
+                agent: Some(name.to_owned()),
+                flow: None,
+                parent: Some(parent.to_owned()),
+                request,
                 steps: self.harness.steps(&agent)?,
             };
             match self.harness.start(info.clone()).await {
@@ -179,26 +209,35 @@ impl Driver {
                 Err(error) => Err(vec![error.to_string()]),
             }
         };
-        let answer = match start.await {
-            Err(problems) => Err(format!(
-                "{} cannot start: {}",
-                call.agent,
-                problems.join("\n")
-            )),
-            Ok((mut run, info)) => {
-                while let Ok(command) = commands.try_recv() {
-                    if let Command::Stop = command {
-                        run.stop();
-                    }
-                }
-                match self.drive(run, info).await {
-                    Outcome::Done { text, .. } => Ok(text),
-                    Outcome::Failed { error } => Err(format!("{} failed: {error}", call.agent)),
-                    Outcome::Stopped => Err(format!("{} was stopped by the user", call.agent)),
-                }
+        let (mut run, info) = start
+            .await
+            .map_err(|problems| cannot_start(name, &problems))?;
+        while let Ok(command) = commands.try_recv() {
+            if let Command::Stop = command {
+                run.stop();
             }
-        };
-        let _ = call.reply.send(answer);
+        }
+        answer(name, self.drive(run, info).await)
+    }
+
+    async fn run_flow(&self, parent: &str, name: &str, request: String) -> Result<String, String> {
+        let parent = Some(parent.to_owned());
+        let start = self.harness.start_flow(name, parent, request).await;
+        let (flow, info, log, warnings) =
+            start.map_err(|error| cannot_start(name, &[error.to_string()]))?;
+        answer(name, self.play(flow, info, log, warnings).await)
+    }
+}
+
+fn cannot_start(name: &str, problems: &[String]) -> String {
+    format!("{name} cannot start: {}", problems.join("\n"))
+}
+
+fn answer(name: &str, outcome: Outcome) -> Result<String, String> {
+    match outcome {
+        Outcome::Done { text, .. } => Ok(text),
+        Outcome::Failed { error } => Err(format!("{name} failed: {error}")),
+        Outcome::Stopped => Err(format!("{name} was stopped by the user")),
     }
 }
 
@@ -233,8 +272,9 @@ mod tests {
                     let at = args.iter().position(|arg| arg == "--desk").unwrap();
                     let desk = PathBuf::from(&args[at + 1]);
                     let agent = agent.to_owned();
-                    let asked =
-                        tokio::task::spawn_blocking(move || crate::ask(&desk, &agent, "go"));
+                    let asked = tokio::task::spawn_blocking(move || {
+                        crate::ask(&desk, Work::Agent, &agent, "go")
+                    });
                     tokio::select! {
                         answer = asked => match answer.unwrap() {
                             Ok(text) => done(format!("it said: {text}")),
@@ -253,6 +293,8 @@ mod tests {
                         Some(SessionCommand::Answer { allow, .. }) => done(allow.to_string()),
                         _ => Outcome::Stopped,
                     }
+                } else if instructions == "echo" {
+                    done(request.prompt)
                 } else if instructions == "wait" {
                     driver.commands.recv().await;
                     Outcome::Stopped
@@ -274,6 +316,31 @@ mod tests {
     }
 
     async fn launch(prompts: &[(&str, &str)]) -> (tempfile::TempDir, Live) {
+        let (dir, harness) = project(prompts);
+        let info = RunInfo {
+            agent: Some("first".to_owned()),
+            flow: None,
+            parent: None,
+            request: "x".to_owned(),
+            steps: harness.steps(&harness.agent("first").unwrap()).unwrap(),
+        };
+        let live = harness.launch(info).await.unwrap();
+        (dir, live)
+    }
+
+    async fn launch_flow(
+        prompts: &[(&str, &str)],
+        flow: &str,
+        request: &str,
+    ) -> (tempfile::TempDir, Live) {
+        let (dir, harness) = project(prompts);
+        let file = harness.project().flows_folder().join("f.toml");
+        fs::write(file, format!("description = \"F\"\n{flow}")).unwrap();
+        let live = harness.launch_flow("f", request.to_owned()).await.unwrap();
+        (dir, live)
+    }
+
+    fn project(prompts: &[(&str, &str)]) -> (tempfile::TempDir, Harness) {
         let dir = tempfile::tempdir().unwrap();
         let mut harness = Harness::new(Project::init(dir.path()).unwrap());
         harness.adapters = |_| Some(Box::new(Fake));
@@ -284,14 +351,7 @@ mod tests {
             fs::write(folder.join("agent.toml"), file).unwrap();
             fs::write(folder.join("1-a.md"), prompt).unwrap();
         }
-        let info = RunInfo {
-            agent: Some("first".to_owned()),
-            parent: None,
-            request: "x".to_owned(),
-            steps: harness.steps(&harness.agent("first").unwrap()).unwrap(),
-        };
-        let live = harness.launch(info).await.unwrap();
-        (dir, live)
+        (dir, harness)
     }
 
     /// The outcomes in order, allowing everything.
@@ -302,7 +362,7 @@ mod tests {
                 Update::Ended { outcome, .. } => outcomes.push(outcome),
                 Update::Event {
                     run,
-                    event: Event::PermissionRequested { id, .. },
+                    event: Event::PermissionRequested { id, .. } | Event::QuestionAsked { id, .. },
                     ..
                 } => live.answer(&run, &id, true),
                 _ => {}
@@ -360,5 +420,95 @@ mod tests {
         live.stop();
         let outcomes = finish(&mut live).await;
         assert_eq!(outcomes.last(), Some(&Outcome::Stopped));
+    }
+
+    const STEPS: &str = "[[steps]]\nagent = \"first\"\n\
+                         [[steps]]\nagent = \"second\"\nask = \"Go on?\"\n";
+
+    #[tokio::test]
+    async fn a_flow_hands_over_from_agent_to_agent() {
+        let agents = [("first", "found"), ("second", "echo")];
+        let (dir, mut live) = launch_flow(&agents, STEPS, "fix it").await;
+        let outcomes = finish(&mut live).await;
+        assert_eq!(outcomes.len(), 3);
+        let expected = "<request>\nfix it\n</request>\n\n\
+                        <handoff from=\"first\">\nfound 0\n</handoff>";
+        assert_eq!(text(&outcomes[2]), expected);
+        let runs = dir.path().join(".staffetta/runs");
+        let logged = runlog::read::<RunInfo, StepEvent>(&runs, live.id()).unwrap();
+        assert_eq!(logged.run.flow.as_deref(), Some("f"));
+        let last = &logged.entries.last().unwrap().event.event;
+        assert!(matches!(last, Event::Finished { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_no_ends_the_flow() {
+        let agents = [("first", "found"), ("second", "echo")];
+        let (_dir, mut live) = launch_flow(&agents, STEPS, "x").await;
+        let mut started = 0;
+        let mut last = None;
+        while let Some(update) = live.next().await {
+            match update {
+                Update::Started { .. } => started += 1,
+                Update::Event {
+                    run,
+                    event: Event::QuestionAsked { id, .. },
+                    ..
+                } => live.answer(&run, &id, false),
+                Update::Ended { outcome, .. } => last = Some(outcome),
+                _ => {}
+            }
+        }
+        assert_eq!((started, last), (2, Some(Outcome::Stopped)));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_flow_stops_its_agent() {
+        let agents = [("first", "wait"), ("second", "echo")];
+        let (_dir, mut live) = launch_flow(&agents, STEPS, "x").await;
+        let mut started = 0;
+        while started < 2 {
+            if let Some(Update::Started { .. }) = live.next().await {
+                started += 1;
+            }
+        }
+        live.stop();
+        let outcomes = finish(&mut live).await;
+        assert_eq!(outcomes, [Outcome::Stopped, Outcome::Stopped]);
+    }
+
+    /// The program in `examples/`, which Cargo builds together with the tests.
+    fn example() -> String {
+        let deps = std::env::current_exe().unwrap();
+        let folder = deps.parent().unwrap().parent().unwrap().join("examples");
+        let program = folder.join(format!("flow{}", std::env::consts::EXE_SUFFIX));
+        format!("command = ['{}']", program.display())
+    }
+
+    #[tokio::test]
+    async fn a_program_can_decide_what_runs() {
+        let agents = [("first", "one"), ("second", "echo")];
+        let (_dir, mut live) = launch_flow(&agents, &example(), "go").await;
+        let outcomes = finish(&mut live).await;
+        assert_eq!(text(&outcomes[2]), "\"one 0\" + \"go\", true");
+    }
+
+    #[tokio::test]
+    async fn a_program_that_breaks_says_why() {
+        let (_dir, mut live) = launch_flow(&[], &example(), "crash").await;
+        let outcomes = finish(&mut live).await;
+        let Outcome::Failed { error } = &outcomes[0] else {
+            panic!("{outcomes:?}");
+        };
+        assert!(error.contains("something went wrong"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_flow_with_a_missing_agent_does_not_start() {
+        let (_dir, harness) = project(&[("first", "x")]);
+        let file = harness.project().flows_folder().join("f.toml");
+        fs::write(file, format!("description = \"F\"\n{STEPS}")).unwrap();
+        let error = harness.launch_flow("f", "x".to_owned()).await.unwrap_err();
+        assert!(error.to_string().contains("agent second: "), "{error}");
     }
 }

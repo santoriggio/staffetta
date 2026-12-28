@@ -5,7 +5,9 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 
-use crate::app::{Agents, App, Reader, Screen};
+use staffetta_core::flow::Plan;
+
+use crate::app::{Agents, App, Flows, Reader, Screen};
 use crate::picker::{Loaded, Picker};
 use crate::text::{clean, markdown, wrap};
 use crate::theme::{BOLD, Theme};
@@ -43,6 +45,7 @@ pub fn draw(app: &mut App, theme: &Theme, frame: &mut Frame) {
     match &mut app.screen {
         Screen::Chat => draw_main(app, theme, frame, area),
         Screen::Agents => draw_agents(&app.agents, theme, frame, area),
+        Screen::Flows(flows) => draw_flows(flows, theme, frame, area),
         Screen::Picker(picker) => draw_picker(picker, theme, frame, area),
         Screen::Reader(reader) => draw_reader(reader, theme, frame, area),
     }
@@ -149,9 +152,9 @@ fn draw_main(app: &mut App, theme: &Theme, frame: &mut Frame, area: Rect) {
     let keys = if app.quit_asked() {
         "ctrl+c again to leave"
     } else if app.working_since.is_some() {
-        "/agents  /model  /help  ·  esc to interrupt"
+        "/agents  /flows  /model  /help  ·  esc to interrupt"
     } else {
-        "/agents  /model  /help"
+        "/agents  /flows  /model  /help"
     };
     draw_footer(keys, theme, frame, footer);
     for (at, (name, what)) in suggestions.iter().enumerate() {
@@ -297,6 +300,71 @@ fn draw_agents(agents: &Agents, theme: &Theme, frame: &mut Frame, area: Rect) {
     } else {
         "↑↓ select  ·  enter open  ·  m model  ·  n new  ·  esc back to chat"
     };
+    draw_footer(keys, theme, frame, footer);
+}
+
+fn draw_flows(flows: &Flows, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let mut lines = vec![Line::styled("Flows in this project", BOLD)];
+    if flows.list.is_empty() {
+        let hint = "There are none yet. Write one in .staffetta/flows/: the README shows how.";
+        lines.push(Line::styled(hint, theme.dim));
+    }
+    for (at, (name, flow)) in flows.list.iter().enumerate() {
+        let kind = match flow.as_ref().map(|flow| &flow.plan) {
+            Ok(Plan::Steps(steps)) if steps.len() == 1 => "1 step".to_owned(),
+            Ok(Plan::Steps(steps)) => format!("{} steps", steps.len()),
+            Ok(Plan::Program(_)) => "program".to_owned(),
+            Err(_) => "has problems".to_owned(),
+        };
+        lines.push(choice(
+            &format!("{name:<20}{kind}"),
+            at == flows.selected,
+            theme,
+        ));
+    }
+    let mut details = Vec::new();
+    if let Some((name, flow)) = flows.list.get(flows.selected) {
+        details.push(Line::from(vec![
+            Span::styled(name.clone(), BOLD),
+            Span::styled(format!("  .staffetta/flows/{name}.toml"), theme.dim),
+        ]));
+        match flow {
+            Err(problems) => {
+                for line in problems.iter().flat_map(|problem| problem.lines()) {
+                    details.push(Line::styled(clean(line), theme.error));
+                }
+            }
+            Ok(flow) => {
+                details.push(Line::raw(clean(&flow.description)));
+                match &flow.plan {
+                    Plan::Program(command) => {
+                        details.push(Line::styled(clean(&command.join(" ")), theme.dim));
+                    }
+                    Plan::Steps(steps) => {
+                        for (at, step) in steps.iter().enumerate() {
+                            let ask = step.ask.as_ref();
+                            let ask = ask.map(|ask| format!("  asks first: {}", clean(ask)));
+                            details.push(Line::from(vec![
+                                Span::raw(format!("{}. {}", at + 1, step.agent)),
+                                Span::styled(ask.unwrap_or_default(), theme.dim),
+                            ]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let width = usize::from(area.width) - 4;
+    let details: Vec<_> = details
+        .into_iter()
+        .flat_map(|line| wrap(line, width, 3))
+        .collect();
+    let [list, detail, footer] = split(area, details.len());
+    let first = (flows.selected + 2).saturating_sub(usize::from(list.height));
+    let visible: Vec<_> = lines.into_iter().skip(first).collect();
+    frame.render_widget(Paragraph::new(visible), list);
+    frame.render_widget(Paragraph::new(details).block(boxed(theme.border)), detail);
+    let keys = "↑↓ select  ·  enter run  ·  esc back to chat";
     draw_footer(keys, theme, frame, footer);
 }
 

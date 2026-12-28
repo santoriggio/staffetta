@@ -4,6 +4,7 @@
 //! [`Harness`].
 
 mod desk;
+mod flow;
 mod live;
 mod run;
 
@@ -19,8 +20,10 @@ use staffetta_adapters::adapter_for;
 use staffetta_core::adapter::{Adapter, ToolServer};
 use staffetta_core::agent::{self, Agent, Problems};
 use staffetta_core::catalog::{Catalog, CheckError, Model, ModelOption, Source};
-use staffetta_core::project::{Project, System};
+use staffetta_core::flow::{self as flow_file, Flow, Plan};
+use staffetta_core::project::{Project, System, list_files};
 use staffetta_core::runlog::RunLog;
+use staffetta_core::tool::{self, UserTool};
 use staffetta_tools::{SERVER_NAME, Tool};
 use tokio::sync::Mutex;
 
@@ -48,6 +51,9 @@ pub struct Step {
 pub struct RunInfo {
     /// `None` for a prompt given on the command line.
     pub agent: Option<String>,
+    /// Set for a flow, which has no steps: its agents have runs of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
     /// The run that started this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -118,6 +124,28 @@ impl Harness {
 
     pub fn agent(&self, name: &str) -> Result<Agent, Problems> {
         agent::load(&self.project.agents_folder(), name)
+    }
+
+    pub fn flows(&self) -> io::Result<Vec<String>> {
+        list_files(&self.project.flows_folder())
+    }
+
+    pub fn flow(&self, name: &str) -> Result<Flow, Problems> {
+        flow_file::load(&self.project.flows_folder(), name)
+    }
+
+    /// Names of the tools the user wrote.
+    pub fn user_tools(&self) -> io::Result<Vec<String>> {
+        list_files(&self.project.tools_folder())
+    }
+
+    pub fn user_tool(&self, name: &str) -> Result<UserTool, Problems> {
+        if name.parse::<Tool>().is_ok() {
+            return Err(vec![format!(
+                "Staffetta already has a tool \"{name}\": choose another name"
+            )]);
+        }
+        tool::load(&self.project.tools_folder(), name)
     }
 
     /// Turns the prompts of an agent into steps, adding what they share.
@@ -209,7 +237,15 @@ impl Harness {
                     continue;
                 }
             };
-            let (_, builtin) = split_tools(&step.tools);
+            let (own, builtin) = self.split_tools(&step.tools);
+            for tool in own.iter().filter(|name| name.parse::<Tool>().is_err()) {
+                if let Err(problems) = self.user_tool(tool) {
+                    let problems = problems.join("\n");
+                    found
+                        .problems
+                        .push(format!("{name}: tool {tool}: {problems}"));
+                }
+            }
             if let Err(error) = adapter.check_tools(&builtin) {
                 found.problems.push(format!("{name}: {error}"));
             }
@@ -235,6 +271,62 @@ impl Harness {
         found
     }
 
+    /// Checks a flow and the agents in its list. A program is not run, so what
+    /// it would ask for is unknown.
+    pub async fn check_flow(&self, flow: &Flow) -> Findings {
+        let mut found = Findings::default();
+        let Plan::Steps(steps) = &flow.plan else {
+            return found;
+        };
+        let mut agents: Vec<_> = steps.iter().map(|step| &step.agent).collect();
+        agents.sort_unstable();
+        agents.dedup();
+        for name in agents {
+            let checked = match self.agent(name).and_then(|agent| self.steps(&agent)) {
+                Ok(steps) => self.check(&steps).await,
+                Err(problems) => Findings {
+                    problems,
+                    warnings: Vec::new(),
+                },
+            };
+            let named = |text: String| format!("agent {name}: {text}");
+            found
+                .problems
+                .extend(checked.problems.into_iter().map(named));
+            found
+                .warnings
+                .extend(checked.warnings.into_iter().map(named));
+        }
+        found
+    }
+
+    /// Checks and starts a flow. Must be called inside a Tokio runtime.
+    pub async fn launch_flow(&self, name: &str, request: String) -> Result<Live, StartError> {
+        Live::start_flow(self.clone(), name, request).await
+    }
+
+    async fn start_flow(
+        &self,
+        name: &str,
+        parent: Option<String>,
+        request: String,
+    ) -> Result<(Flow, RunInfo, RunLog, Vec<String>), StartError> {
+        let flow = self.flow(name).map_err(StartError::Problems)?;
+        let Findings { problems, warnings } = self.check_flow(&flow).await;
+        if !problems.is_empty() {
+            return Err(StartError::Problems(problems));
+        }
+        let info = RunInfo {
+            agent: None,
+            flow: Some(name.to_owned()),
+            parent,
+            request,
+            steps: Vec::new(),
+        };
+        let log = RunLog::create(&self.project.runs_folder(), &info)?;
+        Ok((flow, info, log, warnings))
+    }
+
     /// Checks and starts a run. Must be called inside a Tokio runtime.
     pub async fn launch(&self, info: RunInfo) -> Result<Live, StartError> {
         Live::start(self.clone(), info).await
@@ -244,7 +336,7 @@ impl Harness {
         if info.parent.is_some() {
             // One level is enough, and agents cannot call each other for ever.
             for step in &mut info.steps {
-                step.tools.retain(|tool| tool != Tool::RunAgent.name());
+                step.tools.retain(|tool| !starts_others(tool));
             }
         }
         let Findings { problems, warnings } = self.check(&info.steps).await;
@@ -252,11 +344,8 @@ impl Harness {
             return Err(StartError::Problems(problems));
         }
         let log = RunLog::create(&self.project.runs_folder(), &info)?;
-        let runs_agents = info.steps.iter().any(|step| {
-            let tool = Tool::RunAgent.name();
-            step.tools.iter().any(|name| name == tool)
-        });
-        let desk = if runs_agents {
+        let mut tools = info.steps.iter().flat_map(|step| &step.tools);
+        let desk = if tools.any(|tool| starts_others(tool)) {
             Some(Desk::open(log.folder()).await?)
         } else {
             None
@@ -266,7 +355,7 @@ impl Harness {
             let adapter = self
                 .adapter(&step.system)
                 .map_err(|problem| StartError::Problems(vec![problem]))?;
-            let (own, builtin) = split_tools(&step.tools);
+            let (own, builtin) = self.split_tools(&step.tools);
             steps.push(run::Ready {
                 name: step.name.clone(),
                 adapter,
@@ -295,7 +384,7 @@ impl Harness {
             .map(str::to_owned)
             .to_vec();
         args.extend(["--project".to_owned(), text(self.project.root())?]);
-        if tools.iter().any(|tool| tool == Tool::RunAgent.name()) {
+        if tools.iter().any(|tool| starts_others(tool)) {
             args.extend(["--desk".to_owned(), text(&desk::address_file(run_folder))?]);
         }
         Ok(vec![ToolServer {
@@ -304,14 +393,20 @@ impl Harness {
             args,
         }])
     }
+
+    /// Splits tool names between what Staffetta offers, the user's included,
+    /// and the CLI's own.
+    fn split_tools(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
+        let users = self.user_tools().unwrap_or_default();
+        names
+            .iter()
+            .cloned()
+            .partition(|name| name.parse::<Tool>().is_ok() || users.contains(name))
+    }
 }
 
-/// Splits tool names between Staffetta's and the CLI's own.
-fn split_tools(names: &[String]) -> (Vec<String>, Vec<String>) {
-    names
-        .iter()
-        .cloned()
-        .partition(|name| name.parse::<Tool>().is_ok())
+fn starts_others(tool: &str) -> bool {
+    matches!(tool.parse(), Ok(Tool::RunAgent | Tool::RunFlow))
 }
 
 /// The extension can be left out.
@@ -393,6 +488,7 @@ mod tests {
         assert_eq!(harness.check(&[step("claude")]).await, Findings::default());
         let info = RunInfo {
             agent: None,
+            flow: None,
             parent: None,
             request: "x".to_owned(),
             steps: vec![step("claude"), step("other")],

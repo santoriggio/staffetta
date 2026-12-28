@@ -175,7 +175,7 @@ impl Chat {
             Event::Text { text } => self.block(run, step).items.push(Item::Text(text)),
             Event::ToolCall { id, name, input } => {
                 // The agent it runs has a block of its own.
-                if !name.ends_with("__run_agent") {
+                if !name.ends_with("__run_agent") && !name.ends_with("__run_flow") {
                     let label = describe_call(&name, &input);
                     let result = None;
                     let call = Item::Call { id, label, result };
@@ -192,10 +192,18 @@ impl Chat {
                 }
             }
             Event::Notice { message } => self.note(message),
-            Event::PermissionRequested { .. } | Event::PermissionAnswered { .. } => {}
+            Event::PermissionRequested { .. }
+            | Event::QuestionAsked { .. }
+            | Event::PermissionAnswered { .. } => {}
             Event::Finished { outcome } => {
+                let is_flow = self.infos.get(run).is_some_and(|info| info.flow.is_some());
                 let block = self.block(run, step);
                 block.outcome = Some(outcome.clone());
+                // The orchestrator has already said it, a flow has not.
+                if let (true, None, Outcome::Done { text, .. }) = (is_flow, &block.title, &outcome)
+                {
+                    block.items.push(Item::Text(text.clone()));
+                }
                 if let (Some(title), Outcome::Done { text, .. }) = (&block.title, outcome) {
                     let title = title.clone();
                     self.handoffs.push(Handoff { title, text });
@@ -320,10 +328,15 @@ impl Block {
             }
             return lines;
         };
+        let model = if self.model.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", self.model)
+        };
         lines.push(Line::from(vec![
             Span::styled("● ", theme.accent),
             Span::styled(title.clone(), BOLD),
-            Span::styled(format!(" · {}", self.model), theme.dim),
+            Span::styled(model, theme.dim),
         ]));
         let calls: Vec<_> = self
             .items
@@ -368,6 +381,9 @@ fn call_line(label: &str, result: Option<&str>, theme: &Theme) -> Line<'static> 
 }
 
 fn title(info: Option<&RunInfo>, step: &str) -> String {
+    if let Some(flow) = info.and_then(|info| info.flow.as_deref()) {
+        return format!("flow {flow}");
+    }
     let agent = info.and_then(|info| info.agent.as_deref()).unwrap_or("?");
     match info {
         Some(info) if info.steps.len() > 1 => format!("{agent} {step}"),
@@ -443,6 +459,7 @@ mod tests {
             run: run.to_owned(),
             info: RunInfo {
                 agent: Some(agent.to_owned()),
+                flow: None,
                 parent: parent.map(str::to_owned),
                 request: String::new(),
                 steps: steps.iter().map(step).collect(),

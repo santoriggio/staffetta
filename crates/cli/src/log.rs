@@ -24,9 +24,10 @@ pub fn model_name(step: &Step) -> String {
 
 /// The agent, or the model for a prompt without one.
 fn who(run: &RunInfo) -> String {
-    match &run.agent {
-        Some(agent) => agent.clone(),
-        None => run.steps.first().map(model_name).unwrap_or_default(),
+    match (&run.agent, &run.flow) {
+        (Some(agent), _) => agent.clone(),
+        (None, Some(flow)) => format!("flow {flow}"),
+        (None, None) => run.steps.first().map(model_name).unwrap_or_default(),
     }
 }
 
@@ -53,7 +54,7 @@ fn status(logged: &Logged) -> &'static str {
     };
     match event {
         Event::Finished { outcome } => match outcome {
-            Outcome::Done { .. } if last_step != Some(step) => "unfinished",
+            Outcome::Done { .. } if last_step.is_some_and(|last| last != step) => "unfinished",
             Outcome::Done { .. } => "done",
             Outcome::Failed { .. } => "failed",
             Outcome::Stopped => "stopped",
@@ -74,6 +75,9 @@ pub fn show(project: &Project, id: Option<String>) -> Result<()> {
     println!("run      {id}");
     if let Some(agent) = &run.agent {
         println!("agent    {agent}");
+    }
+    if let Some(flow) = &run.flow {
+        println!("flow     {flow}");
     }
     if let Some(parent) = &run.parent {
         println!("started by {parent}");
@@ -119,6 +123,7 @@ pub fn describe(event: &Event) -> Option<String> {
             format!("{label}   {}", preview(output))
         }
         Event::PermissionRequested { tool, .. } => format!("asked    {tool}"),
+        Event::QuestionAsked { question, .. } => format!("asked    {question}"),
         Event::PermissionAnswered { allowed, .. } => {
             let answer = if *allowed { "allowed" } else { "denied" };
             format!("answer   {answer}")

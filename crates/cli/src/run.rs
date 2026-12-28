@@ -43,6 +43,14 @@ pub struct AgentArgs {
     only: Option<String>,
 }
 
+#[derive(clap::Args)]
+pub struct FlowArgs {
+    /// Name of the flow
+    flow: String,
+    /// What to ask. Read from standard input if left out
+    request: Option<String>,
+}
+
 fn parse_option(text: &str) -> Result<(String, String), String> {
     match text.split_once('=') {
         Some((name, value)) if !name.is_empty() && !value.is_empty() => {
@@ -101,13 +109,31 @@ pub async fn agent(harness: &Harness, args: AgentArgs) -> Result<ExitCode> {
     start(harness, Some(args.agent), args.request, steps).await
 }
 
+pub async fn flow(harness: &Harness, args: FlowArgs) -> Result<ExitCode> {
+    let (request, interactive) = read_request(args.request)?;
+    let live = harness.launch_flow(&args.flow, request).await?;
+    finish(live, interactive).await
+}
+
 async fn start(
     harness: &Harness,
     agent: Option<String>,
     request: Option<String>,
     steps: Vec<Step>,
 ) -> Result<ExitCode> {
-    // Whether somebody is there to answer a permission request.
+    let (request, interactive) = read_request(request)?;
+    let info = RunInfo {
+        agent,
+        flow: None,
+        parent: None,
+        request,
+        steps,
+    };
+    finish(harness.launch(info).await?, interactive).await
+}
+
+/// The request, and whether somebody is there to answer a question.
+fn read_request(request: Option<String>) -> Result<(String, bool)> {
     let interactive = request.is_some() && io::stdin().is_terminal();
     let request = match request {
         Some(request) => request,
@@ -120,13 +146,10 @@ async fn start(
     if request.trim().is_empty() {
         bail!("the request is empty");
     }
-    let info = RunInfo {
-        agent,
-        parent: None,
-        request,
-        steps,
-    };
-    let live = harness.launch(info).await?;
+    Ok((request, interactive))
+}
+
+async fn finish(live: Live, interactive: bool) -> Result<ExitCode> {
     Ok(match follow(live, interactive).await? {
         Outcome::Done { .. } => ExitCode::SUCCESS,
         Outcome::Failed { error } => {
@@ -172,7 +195,13 @@ async fn follow(mut live: Live, interactive: bool) -> Result<Outcome> {
                 runs.insert(run, info);
                 continue;
             }
-            Update::Ended { run, outcome } if run == live.id() => return Ok(outcome),
+            Update::Ended { run, outcome } if run == live.id() => {
+                // Its answer came from an agent or from its program.
+                if let (Some(_), Outcome::Done { text, .. }) = (&runs[&run].flow, &outcome) {
+                    println!("{text}");
+                }
+                return Ok(outcome);
+            }
             Update::Ended { .. } => continue,
             Update::Event { run, step, event } => (run, step, event),
         };
@@ -197,6 +226,15 @@ async fn follow(mut live: Live, interactive: bool) -> Result<Outcome> {
                     ask(run, id, question, answers.clone());
                 } else {
                     eprintln!("denied {tool}: nobody is here to approve it");
+                    live.answer(&run, &id, false);
+                }
+            }
+            Event::QuestionAsked { id, question } => {
+                if interactive {
+                    let question = format!("{question} [y/N] ");
+                    ask(run, id, question, answers.clone());
+                } else {
+                    eprintln!("{question} No: nobody is here to answer");
                     live.answer(&run, &id, false);
                 }
             }

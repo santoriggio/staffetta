@@ -69,6 +69,11 @@ pub enum Event {
         tool: String,
         input: serde_json::Value,
     },
+    /// A flow wants a yes or a no. It is answered like a permission.
+    QuestionAsked {
+        id: String,
+        question: String,
+    },
     PermissionAnswered {
         id: String,
         allowed: bool,
