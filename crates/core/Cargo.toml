@@ -31,3 +31,6 @@ name = "staffetta-test-child"
 path = "tests/support/child.rs"
 test = false
 doc = false
+
+[target."cfg(unix)".dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }

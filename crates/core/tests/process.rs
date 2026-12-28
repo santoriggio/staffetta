@@ -89,12 +89,14 @@ async fn a_missing_program_is_explained() {
 
 #[tokio::test]
 async fn stopping_stops_the_whole_tree() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("beats");
-    let mut process = child("tree").arg(&file).start().unwrap();
-    wait_for_beats(&file).await;
-    process.stop().await.unwrap();
-    assert_silent(&file).await;
+    for kind in ["same-group", "own-group"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("beats");
+        let mut process = child("tree").arg(&file).arg(kind).start().unwrap();
+        wait_for_beats(&file).await;
+        process.stop().await.unwrap();
+        assert_silent(&file).await;
+    }
 }
 
 #[tokio::test]

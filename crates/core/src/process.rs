@@ -1,8 +1,8 @@
 //! Starts programs the same way on every system.
 //!
 //! A program is always a name plus arguments, never a shell line. Stopping it
-//! stops everything it started: through a process group on Unix and a job
-//! object on Windows.
+//! stops everything it started: through a job object on Windows, and through
+//! its process group and its descendants on Unix.
 
 use std::collections::VecDeque;
 use std::env;
@@ -39,8 +39,8 @@ pub struct EnvRules {
 }
 
 impl EnvRules {
-    /// `keep` holds the names the user explicitly lets through.
-    fn hides(&self, name: &str, keep: &[String]) -> bool {
+    /// Whether a variable is hidden. `keep` holds the names the user lets through.
+    pub fn hides(&self, name: &str, keep: &[String]) -> bool {
         if keep.iter().any(|k| k.eq_ignore_ascii_case(name)) {
             return false;
         }
@@ -235,6 +235,10 @@ impl Process {
     fn kill_tree(&mut self) {
         if !self.stopped {
             self.stopped = true;
+            #[cfg(unix)]
+            if let Some(id) = self.child.id() {
+                kill_descendants(id);
+            }
             // Fails only when everything has already ended.
             let _ = self.child.start_kill();
         }
@@ -244,6 +248,41 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.kill_tree();
+    }
+}
+
+/// A CLI may run its shell commands in process groups of their own, which
+/// killing its group does not reach. Has to run while the program is alive:
+/// afterwards nothing links it to its children.
+#[cfg(unix)]
+fn kill_descendants(id: u32) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    // Without a process list the process group is still killed.
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    let mut family = vec![Pid::from_u32(id)];
+    let mut next = 0;
+    while let Some(&parent) = family.get(next) {
+        family.extend(
+            system
+                .processes()
+                .iter()
+                .filter(|(_, process)| process.parent() == Some(parent))
+                .map(|(pid, _)| *pid),
+        );
+        next += 1;
+    }
+    for pid in &family[1..] {
+        if let Some(process) = system.process(*pid) {
+            process.kill();
+        }
     }
 }
 
