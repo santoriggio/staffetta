@@ -2,12 +2,15 @@
 //! prompt says what to do.
 
 use std::io::{BufRead, StdinLock};
+use std::path::Path;
 use std::{env, fs, io, process, thread, time};
 
 use serde_json::{Value, json};
 
 fn main() {
     assert_eq!(env::args().skip(1).collect::<Vec<_>>(), ["--trust", "acp"]);
+    let config = env::var("CURSOR_CONFIG_DIR").unwrap();
+    fs::write(Path::new(&config).join("cli-config.json"), "{}").unwrap();
     let mut input = io::stdin().lock();
     let mut model = "default".to_owned();
     let mut effort = "high".to_owned();

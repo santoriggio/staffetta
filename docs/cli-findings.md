@@ -79,6 +79,14 @@ model has, each with its values and the current one:
 An option the model does not have is an error. The answer reports the values in
 use, so the adapter compares them with what was asked.
 
+Reading the options of all 60 models takes about half a minute, because each one
+has to be set. Read them for one model at a time.
+
+⚠️ Setting a model or an option also saves it as the user's default for the
+interactive CLI. `CURSOR_CONFIG_DIR` pointed at an empty folder avoids that and
+keeps the login, which is stored elsewhere on macOS. Check the login again on
+Windows and Linux.
+
 **Our tool server.** `session/new` takes `mcpServers`. Calls ask for permission
 with the title `<server>-<tool>: <tool>`.
 

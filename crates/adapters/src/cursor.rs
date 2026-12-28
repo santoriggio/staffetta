@@ -4,6 +4,7 @@
 //! `docs/cli-findings.md` records how the CLI behaves and how it was checked.
 
 use std::collections::HashMap;
+use std::fs;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -62,8 +63,14 @@ impl Adapter for Cursor {
                 known: TOOLS.join(", "),
             });
         }
+        // The CLI saves the model and options of every session as the user's new
+        // defaults. A folder of its own leaves those alone, and makes a run
+        // start from the system's defaults instead of the last ones used.
+        let config = request.scratch.join("cursor-config");
+        fs::create_dir_all(&config)?;
         let process = ProcessSpec::new(&self.command, &request.cwd)
             .clean_env(ENV, &self.keep_env)
+            .env("CURSOR_CONFIG_DIR", config)
             // Choosing to run an agent in a project is trusting it. Without
             // this the CLI refuses any folder it has not been opened in.
             .args(["--trust", "acp"])
@@ -157,6 +164,7 @@ impl Run {
             self.flush_text().await;
         }
         let _ = self.process.stop().await;
+        let _ = fs::remove_dir_all(self.request.scratch.join("cursor-config"));
         let _ = self.driver.events.send(Event::Finished { outcome }).await;
     }
 

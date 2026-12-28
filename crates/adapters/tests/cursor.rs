@@ -51,6 +51,8 @@ async fn a_run_streams_whole_pieces_of_text() {
             },
         ]
     );
+    // Its private configuration is gone.
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
 
 #[tokio::test]
