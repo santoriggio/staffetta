@@ -16,3 +16,19 @@ the login and the models you already have.
 
 Everything you configure lives in a `.staffetta/` folder at the root of your
 project, as plain text files. Commit it if you want to share it.
+
+## Trying it
+
+You need Rust, and Claude Code (`claude`) or Cursor (`cursor-agent`) installed
+and signed in.
+
+    cargo install --path crates/cli
+    cd your-project
+    staffetta init
+    staffetta run -m claude/haiku -o effort=low "What does this project do?" -t Read,Glob
+    staffetta runs
+    staffetta log
+
+`-t` names the built-in tools the agent may use, by the CLI's own names. For
+Claude Code they are the likes of `Read` and `Bash`. For Cursor they are `edit`,
+`delete`, `move`, `execute` and `fetch`, while reading is always allowed.

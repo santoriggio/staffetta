@@ -26,3 +26,10 @@ name = "staffetta-fake-claude"
 path = "tests/support/fake_claude.rs"
 test = false
 doc = false
+
+# Stand-in for Cursor in the adapter tests.
+[[bin]]
+name = "staffetta-fake-cursor"
+path = "tests/support/fake_cursor.rs"
+test = false
+doc = false

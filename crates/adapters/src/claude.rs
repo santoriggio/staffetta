@@ -14,6 +14,8 @@ use staffetta_core::process::{EnvRules, Process, ProcessSpec};
 use staffetta_core::project::System;
 use tokio::time::timeout;
 
+use crate::json::{array, text};
+
 /// Without these the CLI uses the stored login, so the subscription. The
 /// `CLAUDE_CODE_` ones also leak in when Staffetta runs inside Claude Code.
 const ENV: EnvRules = EnvRules {
@@ -371,16 +373,8 @@ fn outcome(message: &Value) -> Outcome {
     }
 }
 
-fn array(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
-
 fn blocks(message: &Value) -> impl Iterator<Item = &Value> {
     array(&message["message"]["content"])
-}
-
-fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
 }
 
 /// Tool results are a string or a list of blocks.
