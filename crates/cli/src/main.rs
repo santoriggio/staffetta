@@ -2,6 +2,7 @@ mod log;
 mod models;
 mod run;
 mod systems;
+mod tools;
 
 use std::env;
 use std::process::ExitCode;
@@ -26,6 +27,9 @@ enum Command {
     Check,
     /// List the models of each system and their options
     Models(models::Args),
+    /// Offer Staffetta's tools to an agent, over MCP. Started by the CLIs
+    #[command(hide = true)]
+    Tools(tools::Args),
     /// Run one prompt and log it
     Run(run::Args),
     /// List the logged runs, newest first
@@ -55,10 +59,16 @@ async fn execute(command: Command) -> Result<ExitCode> {
         println!("Created {}", project.folder().display());
         return Ok(ExitCode::SUCCESS);
     }
-    let project = Project::discover(&cwd)?;
+    let start = match &command {
+        // CLIs may start it from another folder.
+        Command::Tools(args) => &args.project,
+        _ => &cwd,
+    };
+    let project = Project::discover(start)?;
     match command {
         Command::Init => unreachable!("handled above"),
         Command::Check => println!("{} is valid", project.folder().display()),
+        Command::Tools(args) => tools::serve(&project, args)?,
         Command::Models(args) => models::show(&project, &cwd, args).await?,
         Command::Run(args) => return run::run(&project, cwd, args).await,
         Command::Runs => log::list(&project)?,

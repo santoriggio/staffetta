@@ -241,6 +241,11 @@ impl Project {
         self.folder().join("runs")
     }
 
+    /// Notes and rules shared by every agent.
+    pub fn knowledge_folder(&self) -> PathBuf {
+        self.folder().join("knowledge")
+    }
+
     pub fn cache_folder(&self) -> PathBuf {
         self.folder().join("cache")
     }
