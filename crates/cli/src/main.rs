@@ -1,4 +1,8 @@
+mod log;
+mod run;
+
 use std::env;
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -18,19 +22,41 @@ enum Command {
     Init,
     /// Check the .staffetta folder and report problems
     Check,
+    /// Run one prompt and log it
+    Run(run::Args),
+    /// List the logged runs, newest first
+    Runs,
+    /// Show the log of a run
+    Log {
+        /// Run id, or the newest run if left out
+        id: Option<String>,
+    },
 }
 
-fn main() -> Result<()> {
-    let cwd = env::current_dir()?;
-    match Cli::parse().command {
-        Command::Init => {
-            let project = Project::init(&cwd)?;
-            println!("Created {}", project.folder().display());
-        }
-        Command::Check => {
-            let project = Project::discover(&cwd)?;
-            println!("{} is valid", project.folder().display());
+fn main() -> ExitCode {
+    match execute(Cli::parse().command) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
         }
     }
-    Ok(())
+}
+
+fn execute(command: Command) -> Result<ExitCode> {
+    let cwd = env::current_dir()?;
+    if let Command::Init = command {
+        let project = Project::init(&cwd)?;
+        println!("Created {}", project.folder().display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let project = Project::discover(&cwd)?;
+    match command {
+        Command::Init => unreachable!("handled above"),
+        Command::Check => println!("{} is valid", project.folder().display()),
+        Command::Run(args) => return run::run(&project, cwd, args),
+        Command::Runs => log::list(&project)?,
+        Command::Log { id } => log::show(&project, id)?,
+    }
+    Ok(ExitCode::SUCCESS)
 }
