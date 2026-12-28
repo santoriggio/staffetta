@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -103,12 +104,9 @@ impl ProcessSpec {
     pub fn start(self) -> Result<Process, ProcessError> {
         // Resolving the full path first makes `.cmd` files work on Windows,
         // where the standard library then quotes their arguments safely.
-        let program =
-            which::which_in(&self.command, env::var_os("PATH"), &self.cwd).map_err(|_| {
-                ProcessError::NotFound {
-                    command: self.command.clone(),
-                }
-            })?;
+        let program = find(&self.command, &self.cwd).ok_or_else(|| ProcessError::NotFound {
+            command: self.command.clone(),
+        })?;
         let mut command = CommandWrap::with_new(program, |command| {
             command
                 .args(&self.args)
@@ -149,6 +147,24 @@ impl ProcessSpec {
             stopped: false,
         })
     }
+}
+
+fn find(command: &str, cwd: &Path) -> Option<PathBuf> {
+    which::which_in(command, env::var_os("PATH"), cwd).ok()
+}
+
+/// Changes when the program is updated or replaced. `None` if it is missing.
+pub fn fingerprint(command: &str, cwd: &Path) -> Option<String> {
+    // CLIs that update themselves often do it by moving a link.
+    let path = find(command, cwd)?.canonicalize().ok()?;
+    let metadata = path.metadata().ok()?;
+    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!(
+        "{} {} {}",
+        path.display(),
+        metadata.len(),
+        modified.as_secs()
+    ))
 }
 
 /// Reads all of standard error, so the program never blocks on it, and keeps

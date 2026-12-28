@@ -1,5 +1,7 @@
 mod log;
+mod models;
 mod run;
+mod systems;
 
 use std::env;
 use std::process::ExitCode;
@@ -22,6 +24,8 @@ enum Command {
     Init,
     /// Check the .staffetta folder and report problems
     Check,
+    /// List the models of each system and their options
+    Models(models::Args),
     /// Run one prompt and log it
     Run(run::Args),
     /// List the logged runs, newest first
@@ -33,8 +37,9 @@ enum Command {
     },
 }
 
-fn main() -> ExitCode {
-    match execute(Cli::parse().command) {
+#[tokio::main]
+async fn main() -> ExitCode {
+    match execute(Cli::parse().command).await {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -43,7 +48,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(command: Command) -> Result<ExitCode> {
+async fn execute(command: Command) -> Result<ExitCode> {
     let cwd = env::current_dir()?;
     if let Command::Init = command {
         let project = Project::init(&cwd)?;
@@ -54,7 +59,8 @@ fn execute(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init => unreachable!("handled above"),
         Command::Check => println!("{} is valid", project.folder().display()),
-        Command::Run(args) => return run::run(&project, cwd, args),
+        Command::Models(args) => models::show(&project, &cwd, args).await?,
+        Command::Run(args) => return run::run(&project, cwd, args).await,
         Command::Runs => log::list(&project)?,
         Command::Log { id } => log::show(&project, id)?,
     }

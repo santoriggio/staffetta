@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::catalog::{Model, ModelOption};
 use crate::process::ProcessError;
 
 /// One prompt to run.
@@ -116,6 +118,11 @@ pub enum AdapterError {
     Process(#[from] ProcessError),
     #[error("cannot prepare the run: {0}")]
     Io(#[from] io::Error),
+    #[error("{system} could not answer: {reason}")]
+    NoAnswer {
+        system: &'static str,
+        reason: String,
+    },
     #[error("{system} has no option \"{option}\"")]
     UnknownOption {
         system: &'static str,
@@ -132,7 +139,23 @@ pub enum AdapterError {
 pub trait Adapter: Send + Sync {
     /// Starts a run. Must be called inside a Tokio runtime.
     fn start(&self, request: RunRequest) -> Result<Session, AdapterError>;
+
+    /// The models of the user's account. Runs no model.
+    fn models<'a>(&'a self, place: Place<'a>) -> Answer<'a, Vec<Model>>;
+
+    /// The options of one model. Called only for models listed without them.
+    fn options<'a>(&'a self, place: Place<'a>, model: &'a str) -> Answer<'a, Vec<ModelOption>>;
 }
+
+/// Where a CLI runs when it is only asked a question.
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub cwd: &'a Path,
+    /// An existing folder where the adapter may write files.
+    pub scratch: &'a Path,
+}
+
+pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, AdapterError>> + Send + 'a>>;
 
 /// What the user can tell a run while it goes on.
 #[derive(Debug)]

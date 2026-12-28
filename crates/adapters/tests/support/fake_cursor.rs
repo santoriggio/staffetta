@@ -60,9 +60,16 @@ fn main() {
 }
 
 fn options(model: &str, effort: &str) -> Value {
-    let mut options = vec![json!({"id": "model", "currentValue": model})];
+    let mut options = vec![
+        json!({"id": "mode", "currentValue": "agent"}),
+        json!({"id": "model", "currentValue": model, "options": [
+            {"value": "default", "name": "Auto"}, {"value": "smart", "name": "Smart"}]}),
+    ];
     if model == "smart" {
-        options.push(json!({"id": "effort", "currentValue": effort}));
+        options.push(
+            json!({"id": "effort", "name": "Effort", "currentValue": effort,
+            "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}),
+        );
     }
     json!({ "configOptions": options })
 }

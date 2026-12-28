@@ -8,13 +8,14 @@ use std::{fs, thread};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use staffetta_adapters::adapter_for;
 use staffetta_core::adapter::{Event, Outcome, RunRequest, Session};
+use staffetta_core::catalog::{Catalog, CheckError, Source};
 use staffetta_core::project::Project;
 use staffetta_core::runlog::RunLog;
 use tokio::sync::mpsc;
 
 use crate::log::describe;
+use crate::systems::{adapter, system};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -54,7 +55,7 @@ pub struct RunInfo {
     pub tools: Vec<String>,
 }
 
-pub fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
+pub async fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
     let config = project.config();
     let (system_name, model) = match &args.model {
         Some(text) => match text.split_once('/') {
@@ -68,15 +69,8 @@ pub fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
             None,
         ),
     };
-    let Some(system) = config.systems.get(system_name) else {
-        let known: Vec<_> = config.systems.keys().map(String::as_str).collect();
-        bail!(
-            "no system is called \"{system_name}\" (declared: {})",
-            known.join(", ")
-        );
-    };
-    let adapter = adapter_for(system)
-        .with_context(|| format!("Staffetta cannot start \"{system_name}\" yet"))?;
+    let system = system(project, system_name)?;
+    let adapter = adapter(system_name, system)?;
 
     // Whether somebody is there to answer a permission request.
     let interactive = args.prompt.is_some() && io::stdin().is_terminal();
@@ -106,6 +100,22 @@ pub fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
         instructions,
         tools: args.tools,
     };
+    let source = Source {
+        name: system_name,
+        system,
+        adapter: adapter.as_ref(),
+        cwd: &cwd,
+    };
+    let mut catalog = Catalog::open(&project.cache_folder());
+    match catalog
+        .check(source, info.model.as_deref(), &info.options)
+        .await
+    {
+        Ok(()) => {}
+        Err(CheckError::Mismatch(mismatch)) => return Err(mismatch.into()),
+        // The CLI still has the last word when it starts.
+        Err(CheckError::Unknown(error)) => eprintln!("model and options not checked: {error}"),
+    }
     let mut log =
         RunLog::create(&project.runs_folder(), &info).context("cannot create the run log")?;
     let request = RunRequest {
@@ -120,31 +130,28 @@ pub fn run(project: &Project, cwd: PathBuf, args: Args) -> Result<ExitCode> {
     };
     eprintln!("run {}", log.id());
 
-    let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(async {
-        let outcome = match adapter.start(request) {
-            Ok(session) => follow(session, &mut log, interactive).await?,
-            Err(error) => {
-                let outcome = Outcome::Failed {
-                    error: error.to_string(),
-                };
-                log.append(&Event::Finished {
-                    outcome: outcome.clone(),
-                })?;
-                outcome
-            }
-        };
-        Ok(match outcome {
-            Outcome::Done { .. } => ExitCode::SUCCESS,
-            Outcome::Failed { error } => {
-                eprintln!("error: {error}");
-                ExitCode::FAILURE
-            }
-            Outcome::Stopped => {
-                eprintln!("stopped");
-                ExitCode::from(130)
-            }
-        })
+    let outcome = match adapter.start(request) {
+        Ok(session) => follow(session, &mut log, interactive).await?,
+        Err(error) => {
+            let outcome = Outcome::Failed {
+                error: error.to_string(),
+            };
+            log.append(&Event::Finished {
+                outcome: outcome.clone(),
+            })?;
+            outcome
+        }
+    };
+    Ok(match outcome {
+        Outcome::Done { .. } => ExitCode::SUCCESS,
+        Outcome::Failed { error } => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+        Outcome::Stopped => {
+            eprintln!("stopped");
+            ExitCode::from(130)
+        }
     })
 }
 

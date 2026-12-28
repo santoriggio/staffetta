@@ -661,6 +661,7 @@ dependencies = [
  "process-wrap",
  "serde",
  "serde_json",
+ "strsim",
  "sysinfo",
  "tempfile",
  "thiserror",

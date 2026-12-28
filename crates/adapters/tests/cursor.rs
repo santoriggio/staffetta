@@ -5,7 +5,9 @@ use std::time::Duration;
 use common::{answer, error, finish, request, tool_server};
 use serde_json::{Value, json};
 use staffetta_adapters::cursor::Cursor;
-use staffetta_core::adapter::{Adapter, AdapterError, Event, Outcome, RunRequest, Session, Usage};
+use staffetta_core::adapter::{
+    Adapter, AdapterError, Event, Outcome, Place, RunRequest, Session, Usage,
+};
 use staffetta_core::project::{System, SystemKind};
 
 fn cursor(command: &str) -> Cursor {
@@ -13,6 +15,7 @@ fn cursor(command: &str) -> Cursor {
         kind: SystemKind::CursorAgent,
         command: command.to_owned(),
         keep_env: Vec::new(),
+        extra_models: Vec::new(),
     })
 }
 
@@ -181,4 +184,26 @@ async fn stopping_asks_first_and_then_kills() {
         })
     );
     assert!(dir.path().join("cancelled").exists());
+}
+
+#[tokio::test]
+async fn models_are_listed_and_options_read_one_model_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place {
+        cwd: dir.path(),
+        scratch: dir.path(),
+    };
+    let cursor = cursor(env!("CARGO_BIN_EXE_staffetta-fake-cursor"));
+    let models = cursor.models(place).await.unwrap();
+    let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["default", "smart"]);
+    assert_eq!(models[1].options, None);
+
+    let options = cursor.options(place, "smart").await.unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id, "effort");
+    assert_eq!(options[0].default.as_deref(), Some("high"));
+    assert_eq!(options[0].values[0].value, "low");
+    assert!(cursor.options(place, "default").await.unwrap().is_empty());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }

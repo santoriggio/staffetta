@@ -5,7 +5,10 @@ use std::time::Duration;
 use common::{answer, error, finish, request, tool_server};
 use serde_json::Value;
 use staffetta_adapters::claude::ClaudeCode;
-use staffetta_core::adapter::{Adapter, AdapterError, Event, Outcome, RunRequest, Session, Usage};
+use staffetta_core::adapter::{
+    Adapter, AdapterError, Event, Outcome, Place, RunRequest, Session, Usage,
+};
+use staffetta_core::catalog::OptionValue;
 use staffetta_core::project::{System, SystemKind};
 
 fn claude(command: &str) -> ClaudeCode {
@@ -13,6 +16,7 @@ fn claude(command: &str) -> ClaudeCode {
         kind: SystemKind::ClaudeCode,
         command: command.to_owned(),
         keep_env: Vec::new(),
+        extra_models: Vec::new(),
     })
 }
 
@@ -179,4 +183,25 @@ async fn stopping_asks_first_and_then_kills() {
     );
     assert!(dir.path().join("interrupted").exists());
     assert_eq!(session.next_event().await, None);
+}
+
+#[tokio::test]
+async fn models_come_with_their_effort_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place {
+        cwd: dir.path(),
+        scratch: dir.path(),
+    };
+    let models = claude(env!("CARGO_BIN_EXE_staffetta-fake-claude"))
+        .models(place)
+        .await
+        .unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "smart");
+    assert_eq!(models[0].name, "Smart");
+    assert_eq!(models[0].full_name.as_deref(), Some("fake-smart-1"));
+    let options = models[0].options.as_ref().unwrap();
+    assert_eq!(options[0].id, "effort");
+    assert_eq!(options[0].values, ["low", "high"].map(OptionValue::unnamed));
+    assert_eq!(models[1].options, Some(vec![]));
 }
