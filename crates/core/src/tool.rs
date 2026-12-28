@@ -113,40 +113,48 @@ impl UserTool {
 
     /// Runs the program. Errors are for the agent.
     pub async fn run(&self, arguments: &Value, root: &Path) -> Result<String, String> {
-        let mut process = start(&self.command, root)?;
-        let answer = async {
-            // A program that ignores its input may be gone already.
-            let _ = process.write_line(&arguments.to_string()).await;
-            process.close_stdin();
-            let mut answer = String::new();
-            let mut cut = false;
-            while let Some(line) = process.next_line().await.map_err(|e| e.to_string())? {
-                // Goes on reading, or the program would never end.
-                if answer.len() + line.len() < MAX_ANSWER {
-                    answer.push_str(&line);
-                    answer.push('\n');
-                } else {
-                    cut = true;
-                }
-            }
-            if cut {
-                answer.push_str("(the answer was too long: the rest is left out)\n");
-            }
-            let status = process.wait().await.map_err(|e| e.to_string())?;
-            if status.success() {
-                return Ok(answer);
-            }
-            let errors = process.stderr_tail().await;
-            Err(format!("{} failed, {status}\n{answer}{errors}", self.name))
-        };
-        let limit = self.timeout;
-        tokio::time::timeout(limit, answer)
+        run(&self.command, &arguments.to_string(), root, self.timeout)
             .await
-            .unwrap_or_else(|_| {
-                let seconds = limit.as_secs();
-                Err(format!("{} took more than {seconds} seconds", self.name))
-            })
+            .map_err(|error| format!("{} failed: {error}", self.name))
     }
+}
+
+/// Runs a program of the user's to the end and gives what it prints.
+pub(crate) async fn run(
+    command: &[String],
+    input: &str,
+    root: &Path,
+    limit: Duration,
+) -> Result<String, String> {
+    let mut process = start(command, root)?;
+    let answer = async {
+        // A program that ignores its input may be gone already.
+        let _ = process.write_line(input).await;
+        process.close_stdin();
+        let mut answer = String::new();
+        let mut cut = false;
+        while let Some(line) = process.next_line().await.map_err(|e| e.to_string())? {
+            // Goes on reading, or the program would never end.
+            if answer.len() + line.len() < MAX_ANSWER {
+                answer.push_str(&line);
+                answer.push('\n');
+            } else {
+                cut = true;
+            }
+        }
+        if cut {
+            answer.push_str("(the answer was too long: the rest is left out)\n");
+        }
+        let status = process.wait().await.map_err(|e| e.to_string())?;
+        if status.success() {
+            return Ok(answer);
+        }
+        let errors = process.stderr_tail().await;
+        Err(format!("{status}\n{answer}{errors}"))
+    };
+    tokio::time::timeout(limit, answer)
+        .await
+        .unwrap_or_else(|_| Err(format!("it took more than {} seconds", limit.as_secs())))
 }
 
 /// Starts a program of the user's from the root of the project.

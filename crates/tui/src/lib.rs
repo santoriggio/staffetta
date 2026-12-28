@@ -3,12 +3,14 @@
 
 mod app;
 mod chat;
+mod evals;
 mod input;
 mod picker;
 mod text;
 mod theme;
 mod view;
 
+use std::collections::HashMap;
 use std::env;
 use std::io;
 use std::path::Path;
@@ -27,10 +29,12 @@ use staffetta_core::agent::{self, Agent, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
 use staffetta_core::flow::Flow;
 use staffetta_core::project::ORCHESTRATOR;
-use staffetta_runner::{Harness, Live, RunInfo};
+use staffetta_core::version;
+use staffetta_runner::{Cell, EvalPlan, Evaluation, Harness, Live, RunInfo, inspect};
 use tokio::sync::mpsc;
 
 use app::{Action, App, Listed};
+use evals::Eval;
 use picker::Request;
 use theme::Theme;
 
@@ -45,6 +49,7 @@ enum Message {
     Started(Result<Live, String>),
     Models(String, Result<Vec<Model>, String>),
     Options(ModelChoice, Result<Vec<ModelOption>, String>),
+    Planned(Result<EvalPlan, Vec<String>>),
 }
 
 pub async fn run(harness: Harness) -> Result<()> {
@@ -56,6 +61,7 @@ pub async fn run(harness: Harness) -> Result<()> {
         list_agents(&harness),
     );
     app.set_flows(list_flows(&harness));
+    app.versions = list_versions(&harness);
     if created {
         app.chat.note(format!(
             "Created .staffetta/agents/{ORCHESTRATOR}/: it is yours to edit."
@@ -84,6 +90,9 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
     let mut keys = EventStream::new();
     let (sender, mut messages) = mpsc::unbounded_channel();
     let mut live: Option<Live> = None;
+    // An eval that waits for a yes, and one that is running.
+    let mut plan: Option<EvalPlan> = None;
+    let mut evaluation: Option<Evaluation> = None;
     // Set if the user interrupts a run that is still starting.
     let mut stop_at_start = false;
     let mut tick = tokio::time::interval(TICK);
@@ -111,10 +120,35 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                     // Agents may have changed files, their own included.
                     app.set_agents(list_agents(harness));
                     app.set_flows(list_flows(harness));
+                    app.versions = list_versions(harness);
                     app.finished()
                 }
             },
+            cell = next_cell(&mut evaluation) => {
+                match cell {
+                    Some(cell) => app.eval_cell(cell),
+                    None => {
+                        evaluation = None;
+                        app.eval_finished();
+                    }
+                }
+                None
+            }
             Some(message) = messages.recv() => match message {
+                Message::Planned(planned) => {
+                    app.versions = list_versions(harness);
+                    match planned {
+                        Ok(planned) => {
+                            for warning in &planned.warnings {
+                                app.chat.note(warning);
+                            }
+                            app.eval_planned(Ok(Eval::new(&planned)));
+                            plan = Some(planned);
+                        }
+                        Err(problems) => app.eval_planned(Err(problems)),
+                    }
+                    None
+                }
                 Message::Started(Ok(started)) => {
                     if stop_at_start {
                         started.stop();
@@ -173,6 +207,39 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                     let _ = sender.send(Message::Started(started));
                 });
             }
+            Some(Action::PlanEval { agent, variants }) => {
+                let (harness, sender) = (harness.clone(), sender.clone());
+                tokio::spawn(async move {
+                    let plan = harness.plan_eval(&agent, variants, Vec::new(), 1).await;
+                    let _ = sender.send(Message::Planned(plan));
+                });
+            }
+            Some(Action::StartEval) => {
+                evaluation = plan.take().map(|plan| harness.run_eval(plan));
+            }
+            Some(Action::StopEval) => {
+                plan = None;
+                evaluation = None;
+            }
+            Some(Action::OpenCase(case)) => {
+                let text = describe_case(harness, &app, &case);
+                app.read(case, text);
+            }
+            Some(Action::Differences { agent, from, to }) => {
+                let changes = version::diff(harness.project(), &agent, from, to);
+                let text = match changes {
+                    Ok(changes) if changes.is_empty() => "There is no difference.".to_owned(),
+                    Ok(changes) => format!("```\n{changes}```"),
+                    Err(error) => error,
+                };
+                app.read(format!("What changed in {agent}"), text);
+            }
+            Some(Action::SaveVersion(name)) => {
+                if let Err(error) = version::save(harness.project(), &name) {
+                    app.chat.error(error);
+                }
+                app.versions = list_versions(harness);
+            }
             Some(Action::LoadModels) => {
                 app.set_agents(list_agents(harness));
                 for system in harness.project().config().systems.keys().cloned() {
@@ -206,6 +273,7 @@ async fn event_loop(terminal: &mut DefaultTerminal, harness: &Harness, mut app: 
                 let folder = harness.project().agents_folder();
                 let saved = agent::set_model(&folder, &agent, &prompt, &choice, &options);
                 app.set_agents(list_agents(harness));
+                app.versions = list_versions(harness);
                 app.saved(saved.map(|()| format!("{agent} {prompt} now uses {choice}.")));
             }
         }
@@ -234,6 +302,48 @@ async fn start(harness: &Harness, request: String) -> Result<Live, String> {
         .launch(info)
         .await
         .map_err(|error| error.to_string())
+}
+
+async fn next_cell(evaluation: &mut Option<Evaluation>) -> Option<Result<Cell, String>> {
+    match evaluation {
+        Some(evaluation) => evaluation.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What every version did on a case.
+fn describe_case(harness: &Harness, app: &App, case: &str) -> String {
+    let cells = app.eval.iter().flat_map(|eval| &eval.cells);
+    let mut text = String::new();
+    for cell in cells.filter(|cell| cell.case == case) {
+        let word = if cell.passed() { "pass" } else { "fail" };
+        text.push_str(&format!("# {}: {word}\n\n", cell.variant));
+        for wrong in &cell.wrong {
+            text.push_str(&format!("- {wrong}\n"));
+        }
+        if let Some(run) = &cell.run {
+            let run = inspect(harness.project(), run);
+            text.push_str(&run.unwrap_or_else(|error| error.to_string()));
+        }
+        text.push('\n');
+    }
+    if text.is_empty() {
+        text.push_str("No run of this case is over yet.");
+    }
+    text
+}
+
+/// The last version of each agent, and whether it has changed since.
+fn list_versions(harness: &Harness) -> HashMap<String, (u32, bool)> {
+    let project = harness.project();
+    let names = harness.agents().unwrap_or_default().into_iter();
+    names
+        .filter_map(|name| {
+            let last = version::list(project, &name).ok()?.pop()?;
+            let changes = version::diff(project, &name, Some(last), None).ok()?;
+            Some((name, (last, !changes.is_empty())))
+        })
+        .collect()
 }
 
 fn list_flows(harness: &Harness) -> Vec<Listed<Flow>> {

@@ -1,7 +1,7 @@
 //! What the interface shows and how it reacts. It never touches the terminal
 //! or the agents: it returns [`Action`]s for the main loop.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -10,18 +10,20 @@ use staffetta_core::agent::{Agent, ModelChoice};
 use staffetta_core::catalog::{Model, ModelOption};
 use staffetta_core::flow::Flow;
 use staffetta_core::project::ORCHESTRATOR;
-use staffetta_runner::Update;
+use staffetta_runner::{Cell, Update, Variant};
 
 use crate::chat::Chat;
+use crate::evals::{Eval, State, Wish};
 use crate::input::Input;
 use crate::picker::{Picker, Request};
 use crate::text::preview;
 
-pub const COMMANDS: [(&str, &str); 7] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("/agents", "See the agents, their prompts and models"),
     ("/model", "Choose a model: /model [agent] [prompt]"),
     ("/flows", "See the flows"),
     ("/flow", "Run a flow: /flow name request"),
+    ("/eval", "Compare versions: /eval agent [v1 v2]"),
     ("/clear", "Start a new conversation"),
     ("/help", "Show the keys"),
     ("/quit", "Leave Staffetta"),
@@ -52,6 +54,20 @@ pub enum Action {
     },
     Picker(Request),
     LoadModels,
+    SaveVersion(String),
+    PlanEval {
+        agent: String,
+        variants: Vec<Variant>,
+    },
+    StartEval,
+    StopEval,
+    /// Shows the runs of a case.
+    OpenCase(String),
+    Differences {
+        agent: String,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
     CreateAgent(String),
     Quit,
 }
@@ -95,6 +111,8 @@ pub enum Screen {
     Chat,
     Agents,
     Flows(Flows),
+    /// Shows [`App::eval`].
+    Eval,
     Picker(Box<Picker>),
     Reader(Reader),
 }
@@ -104,6 +122,9 @@ pub struct App {
     systems: Vec<String>,
     pub agents: Agents,
     flows: Vec<Listed<Flow>>,
+    /// The last version of each agent, and whether it has changed since.
+    pub versions: HashMap<String, (u32, bool)>,
+    pub eval: Option<Eval>,
     pub chat: Chat,
     pub input: Input,
     /// Lines from the bottom.
@@ -131,6 +152,8 @@ impl App {
             systems,
             agents: Agents::default(),
             flows: Vec::new(),
+            versions: HashMap::new(),
+            eval: None,
             chat: Chat::default(),
             input: Input::default(),
             scroll: 0,
@@ -313,6 +336,7 @@ impl App {
         match &mut self.screen {
             Screen::Chat => self.chat_key(key),
             Screen::Agents => self.agents_key(key),
+            Screen::Eval => self.eval_key(key),
             Screen::Flows(_) => {
                 self.flows_key(key);
                 None
@@ -428,6 +452,29 @@ impl App {
         };
         match name {
             "/agents" => self.open(Screen::Agents),
+            "/eval" => {
+                let Some(agent) = words.next().map(str::to_owned) else {
+                    if self.eval.is_some() {
+                        self.open(Screen::Eval);
+                    } else {
+                        self.chat.error("Say which agent: /eval agent [v1 v2]");
+                    }
+                    return None;
+                };
+                if self
+                    .eval
+                    .as_ref()
+                    .is_some_and(|e| e.state == State::Running)
+                {
+                    self.chat
+                        .error("An eval is still running: /eval shows it, and x stops it");
+                    return None;
+                }
+                match words.map(str::parse).collect() {
+                    Ok(variants) => return Some(Action::PlanEval { agent, variants }),
+                    Err(error) => self.chat.error(error),
+                }
+            }
             "/flows" => {
                 let list = self.flows.clone();
                 self.open(Screen::Flows(Flows { list, selected: 0 }));
@@ -453,6 +500,69 @@ impl App {
                 .error(format!("There is no command {name}. Try /help")),
         }
         None
+    }
+
+    pub fn eval_planned(&mut self, plan: Result<Eval, Vec<String>>) {
+        match plan {
+            Ok(eval) => {
+                self.eval = Some(eval);
+                self.open(Screen::Eval);
+            }
+            Err(problems) => self.chat.error(problems.join("\n")),
+        }
+    }
+
+    pub fn eval_cell(&mut self, cell: Result<Cell, String>) {
+        match (cell, &mut self.eval) {
+            (Ok(cell), Some(eval)) => eval.cells.push(cell),
+            (Err(error), _) => self.chat.error(error),
+            (Ok(_), None) => {}
+        }
+    }
+
+    pub fn eval_finished(&mut self) {
+        if let Some(eval) = &mut self.eval {
+            eval.state = State::Done;
+            let note = format!("The eval of {} is over: /eval shows it.", eval.agent);
+            if !matches!(self.screen, Screen::Eval) {
+                self.chat.note(note);
+            }
+        }
+    }
+
+    fn eval_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let eval = self.eval.as_mut()?;
+        match eval.key(key)? {
+            Wish::Back => {
+                self.back();
+                None
+            }
+            Wish::Start => {
+                eval.state = State::Running;
+                Some(Action::StartEval)
+            }
+            Wish::Stop => {
+                self.eval = None;
+                self.back();
+                self.chat.note("The eval was not finished.");
+                Some(Action::StopEval)
+            }
+            Wish::Open(case) => Some(Action::OpenCase(case)),
+            Wish::Differences(from, to) => {
+                let agent = eval.agent.clone();
+                Some(Action::Differences { agent, from, to })
+            }
+        }
+    }
+
+    /// Opens a text to read.
+    pub fn read(&mut self, title: String, text: String) {
+        self.open(Screen::Reader(Reader {
+            title,
+            text,
+            scroll: 0,
+            handoff: None,
+        }));
     }
 
     fn run_flow(&mut self, text: &str, name: String, request: String) -> Option<Action> {
@@ -601,6 +711,17 @@ impl App {
                 agents.selected = (agents.selected + 1).min(last);
             }
             KeyCode::Char('n') => agents.new_name = Some(Input::default()),
+            KeyCode::Char('s') => {
+                if let Some((name, Ok(_))) = selected {
+                    return Some(Action::SaveVersion(name.clone()));
+                }
+            }
+            KeyCode::Char('d') => {
+                let (agent, _) = selected?.clone();
+                let from = Some(self.versions.get(&agent)?.0);
+                let to = None;
+                return Some(Action::Differences { agent, from, to });
+            }
             KeyCode::Char('m') => {
                 if let Some((name, Ok(_))) = selected {
                     let name = name.clone();
@@ -613,13 +734,8 @@ impl App {
                     Ok(agent) => agent_text(agent),
                     Err(problems) => problems.join("\n"),
                 };
-                let reader = Reader {
-                    title: name.clone(),
-                    text,
-                    scroll: 0,
-                    handoff: None,
-                };
-                self.open(Screen::Reader(reader));
+                let name = name.clone();
+                self.read(name, text);
             }
             _ => {}
         }
@@ -829,6 +945,30 @@ mod tests {
         assert_eq!(write(&mut app, "/flow fix the dates"), Some(run));
         // One thing at a time.
         assert_eq!(write(&mut app, "/flow fix again"), None);
+    }
+
+    #[test]
+    fn an_eval_asks_before_it_starts() {
+        let mut app = app();
+        assert_eq!(write(&mut app, "/eval"), None);
+        assert_eq!(write(&mut app, "/eval explorer best"), None);
+        let plan = Action::PlanEval {
+            agent: "explorer".to_owned(),
+            variants: vec!["v3".parse().unwrap()],
+        };
+        assert_eq!(write(&mut app, "/eval explorer v3"), Some(plan));
+        let mut eval = crate::evals::tests::eval();
+        eval.state = State::Asking;
+        app.eval_planned(Ok(eval));
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(Action::StartEval));
+        // It goes on while the user is back in the chat.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(write(&mut app, "/eval explorer v4"), None);
+        app.eval_finished();
+        write(&mut app, "/eval");
+        assert!(matches!(app.screen, Screen::Eval));
+        let open = press(&mut app, KeyCode::Enter);
+        assert_eq!(open, Some(Action::OpenCase("dates".to_owned())));
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! `staffetta runs` and `staffetta log`.
 
 use anyhow::{Context, Result};
-use staffetta_core::adapter::{Event, Outcome, Usage};
+use staffetta_core::adapter::{Event, Outcome};
 use staffetta_core::project::Project;
 use staffetta_core::runlog::{self, LoggedRun};
-use staffetta_runner::{RunInfo, Step, StepEvent};
+use staffetta_runner::{RunInfo, Step, StepEvent, describe_usage, inspect};
 
 /// Longest tool input or output shown on one line.
 const PREVIEW: usize = 100;
@@ -15,19 +15,12 @@ fn read(project: &Project, id: &str) -> Result<Logged> {
     runlog::read(&project.runs_folder(), id).with_context(|| format!("cannot read run {id}"))
 }
 
-pub fn model_name(step: &Step) -> String {
-    match &step.model {
-        Some(model) => format!("{}/{model}", step.system),
-        None => step.system.clone(),
-    }
-}
-
 /// The agent, or the model for a prompt without one.
 fn who(run: &RunInfo) -> String {
     match (&run.agent, &run.flow) {
         (Some(agent), _) => agent.clone(),
         (None, Some(flow)) => format!("flow {flow}"),
-        (None, None) => run.steps.first().map(model_name).unwrap_or_default(),
+        (None, None) => run.steps.first().map(Step::model_name).unwrap_or_default(),
     }
 }
 
@@ -63,7 +56,7 @@ fn status(logged: &Logged) -> &'static str {
     }
 }
 
-pub fn show(project: &Project, id: Option<String>) -> Result<()> {
+pub fn show(project: &Project, id: Option<String>, full: bool) -> Result<()> {
     let id = match id {
         Some(id) => id,
         None => runlog::list(&project.runs_folder())?
@@ -71,6 +64,13 @@ pub fn show(project: &Project, id: Option<String>) -> Result<()> {
             .next()
             .context("no run has been logged yet")?,
     };
+    if full {
+        print!(
+            "{}",
+            inspect(project, &id).with_context(|| format!("cannot read run {id}"))?
+        );
+        return Ok(());
+    }
     let Logged { run, entries } = read(project, &id)?;
     println!("run      {id}");
     if let Some(agent) = &run.agent {
@@ -90,7 +90,7 @@ pub fn show(project: &Project, id: Option<String>) -> Result<()> {
         if shown_step != Some(step) {
             shown_step = Some(step);
             if let Some(step) = run.steps.iter().find(|known| known.name == *step) {
-                println!("\n{}  {}{}", step.name, model_name(step), options(step));
+                println!("\n{}  {}{}", step.name, step.model_name(), options(step));
             }
         }
         let seconds = start.map_or(0.0, |start| entry.at.duration_since(start).as_secs_f64());
@@ -135,23 +135,6 @@ pub fn describe(event: &Event) -> Option<String> {
             Outcome::Stopped => "stopped".to_owned(),
         },
     })
-}
-
-fn describe_usage(usage: &Usage) -> String {
-    let mut parts = Vec::new();
-    if let Some(tokens) = usage.input_tokens {
-        parts.push(match usage.cached_input_tokens {
-            Some(cached) if cached > 0 => format!("{tokens} tokens in ({cached} cached)"),
-            _ => format!("{tokens} tokens in"),
-        });
-    }
-    if let Some(tokens) = usage.output_tokens {
-        parts.push(format!("{tokens} out"));
-    }
-    if let Some(cost) = usage.estimated_cost_usd {
-        parts.push(format!("about ${cost:.4} at list price"));
-    }
-    parts.join(", ")
 }
 
 /// The start of a text, on one line.

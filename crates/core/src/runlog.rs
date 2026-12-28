@@ -70,7 +70,7 @@ impl RunLog {
 }
 
 /// Sortable by time, and valid as a folder name on every system.
-fn new_id() -> String {
+pub fn new_id() -> String {
     let suffix: String = std::iter::repeat_with(fastrand::lowercase)
         .take(4)
         .collect();

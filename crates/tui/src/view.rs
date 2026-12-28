@@ -2,12 +2,16 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 
 use staffetta_core::flow::Plan;
+use staffetta_runner::{describe_usage, totals};
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::{Agents, App, Flows, Reader, Screen};
+use crate::app::{App, Flows, Reader, Screen};
+use crate::evals::State;
 use crate::picker::{Loaded, Picker};
 use crate::text::{clean, markdown, wrap};
 use crate::theme::{BOLD, Theme};
@@ -44,7 +48,8 @@ pub fn draw(app: &mut App, theme: &Theme, frame: &mut Frame) {
     }
     match &mut app.screen {
         Screen::Chat => draw_main(app, theme, frame, area),
-        Screen::Agents => draw_agents(&app.agents, theme, frame, area),
+        Screen::Agents => draw_agents(app, theme, frame, area),
+        Screen::Eval => draw_eval(app, theme, frame, area),
         Screen::Flows(flows) => draw_flows(flows, theme, frame, area),
         Screen::Picker(picker) => draw_picker(picker, theme, frame, area),
         Screen::Reader(reader) => draw_reader(reader, theme, frame, area),
@@ -152,9 +157,9 @@ fn draw_main(app: &mut App, theme: &Theme, frame: &mut Frame, area: Rect) {
     let keys = if app.quit_asked() {
         "ctrl+c again to leave"
     } else if app.working_since.is_some() {
-        "/agents  /flows  /model  /help  ·  esc to interrupt"
+        "/agents  /flows  /eval  /model  ·  esc to interrupt"
     } else {
-        "/agents  /flows  /model  /help"
+        "/agents  /flows  /eval  /model  /help"
     };
     draw_footer(keys, theme, frame, footer);
     for (at, (name, what)) in suggestions.iter().enumerate() {
@@ -233,14 +238,25 @@ fn draw_chat(app: &mut App, theme: &Theme, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(visible), area);
 }
 
-fn draw_agents(agents: &Agents, theme: &Theme, frame: &mut Frame, area: Rect) {
+fn draw_agents(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let agents = &app.agents;
     let mut lines = vec![
         Line::styled("Agents in this project", BOLD),
-        Line::styled(format!("  {:<20}{}", "name", "prompts · model"), theme.dim),
+        Line::styled(
+            format!("  {:<20}{:<36}{}", "name", "prompts · model", "version"),
+            theme.dim,
+        ),
     ];
     for (at, (name, agent)) in agents.list.iter().enumerate() {
         let text = match agent {
-            Ok(agent) => format!("{name:<20}{}", App::models_of(agent)),
+            Ok(agent) => {
+                let version = match app.versions.get(name) {
+                    None => "not saved".to_owned(),
+                    Some((number, false)) => format!("v{number}"),
+                    Some((number, true)) => format!("v{number}, changed"),
+                };
+                format!("{name:<20}{:<36}{version}", App::models_of(agent))
+            }
             Err(_) => format!("{name:<20}has problems"),
         };
         lines.push(choice(&text, at == agents.selected, theme));
@@ -298,7 +314,7 @@ fn draw_agents(agents: &Agents, theme: &Theme, frame: &mut Frame, area: Rect) {
     let keys = if agents.new_name.is_some() {
         "enter create  ·  esc cancel"
     } else {
-        "↑↓ select  ·  enter open  ·  m model  ·  n new  ·  esc back to chat"
+        "↑↓ select  ·  enter open  ·  m model  ·  s save version  ·  d changes  ·  n new  ·  esc"
     };
     draw_footer(keys, theme, frame, footer);
 }
@@ -365,6 +381,100 @@ fn draw_flows(flows: &Flows, theme: &Theme, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(visible), list);
     frame.render_widget(Paragraph::new(details).block(boxed(theme.border)), detail);
     let keys = "↑↓ select  ·  enter run  ·  esc back to chat";
+    draw_footer(keys, theme, frame, footer);
+}
+
+fn draw_eval(app: &App, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let Some(eval) = &app.eval else {
+        return;
+    };
+    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let count = |number: usize, what: &str| {
+        let plural = if number == 1 { "" } else { "s" };
+        format!("{number} {what}{plural}")
+    };
+    let cases = count(eval.cases.len(), "case");
+    let variants = count(eval.variants.len(), "version");
+    let total = eval.cases.len() * eval.variants.len() * eval.times;
+    let title = match eval.state {
+        State::Asking => format!("{}: {cases} on {variants}", eval.agent),
+        State::Running => format!(
+            "{}: running {cases} on {variants}, {} of {total} done",
+            eval.agent,
+            eval.cells.len()
+        ),
+        State::Done => format!("{}: {cases} on {variants}", eval.agent),
+    };
+    let mut lines = vec![Line::styled(title, BOLD), Line::default()];
+    let names: Vec<_> = eval.variants.iter().map(ToString::to_string).collect();
+    if eval.state == State::Asking {
+        lines.push(Line::raw(names.join(", ")));
+        let calls = count(eval.calls, "model call");
+        lines.push(Line::raw(format!("This makes {calls}. Go on?")));
+        if eval.can_write {
+            let warning = "Some of its tools may change the project.";
+            lines.push(Line::styled(warning, theme.error));
+        }
+        lines.push(Line::default());
+        lines.push(choice("1. Yes", true, theme));
+        lines.push(choice("2. No", false, theme));
+        frame.render_widget(Paragraph::new(lines), body);
+        draw_footer("enter start  ·  esc cancel", theme, frame, footer);
+        return;
+    }
+    let column = names.iter().map(|name| name.width()).max().unwrap_or(0) + 2;
+    let column = column.max(10);
+    let case_width = eval.cases.iter().map(|case| case.width()).max();
+    let case_width = case_width.unwrap_or(0).max(20) + 2;
+    let header: String = names
+        .iter()
+        .map(|name| format!("{name:<column$}"))
+        .collect();
+    let header = format!("  {:<case_width$}{header}", "case");
+    lines.push(Line::styled(header, theme.dim));
+    let scores = |case: Option<&str>| {
+        let spans = eval.variants.iter().map(|variant| {
+            let (passed, all) = eval.score(case, variant);
+            let (text, style) = match (passed, all) {
+                (_, 0) => ("…".to_owned(), theme.dim),
+                _ if case.is_none() => (format!("{passed} of {all}"), BOLD),
+                _ if eval.times > 1 => (format!("{passed} of {all}"), Style::default()),
+                (0, _) => ("fail".to_owned(), theme.error),
+                _ => ("pass".to_owned(), theme.accent),
+            };
+            Span::styled(format!("{text:<column$}"), style)
+        });
+        spans.collect::<Vec<_>>()
+    };
+    for (at, case) in eval.cases.iter().enumerate() {
+        let mut line = choice(&format!("{case:<case_width$}"), at == eval.selected, theme);
+        // The color of the selection is only for the name.
+        let style = std::mem::take(&mut line.style);
+        line.spans.iter_mut().for_each(|span| span.style = style);
+        line.spans.extend(scores(Some(case)));
+        lines.push(line);
+    }
+    let mut line = Line::raw(format!("  {:<case_width$}", "total"));
+    line.spans.extend(scores(None));
+    lines.push(line);
+    lines.push(Line::default());
+    for name in &names {
+        let (seconds, usage) = totals(&eval.cells, name);
+        let text = format!("  {name}: {seconds:.0}s  {}", describe_usage(&usage));
+        lines.push(Line::styled(text, theme.dim));
+    }
+    if let Some(remark) = eval.remark() {
+        lines.push(Line::default());
+        lines.extend(wrap(Line::raw(remark), usize::from(body.width), 0));
+    }
+    let first = (eval.selected + 4).saturating_sub(usize::from(body.height));
+    let visible: Vec<_> = lines.into_iter().skip(first).collect();
+    frame.render_widget(Paragraph::new(visible), body);
+    let keys = if eval.state == State::Running {
+        "enter open case  ·  d instruction diff  ·  x stop  ·  esc back, it goes on"
+    } else {
+        "enter open case  ·  d instruction diff  ·  esc back to chat"
+    };
     draw_footer(keys, theme, frame, footer);
 }
 
@@ -582,5 +692,13 @@ mod tests {
         });
         check(&mut app, "more lines below");
         check(&mut app, "❯ 1. Yes");
+        app.permissions.clear();
+        let mut eval = crate::evals::tests::eval();
+        app.eval_planned(Ok(eval));
+        check(&mut app, "❯ dates                 fail      pass");
+        eval = crate::evals::tests::eval();
+        eval.state = State::Asking;
+        app.eval_planned(Ok(eval));
+        check(&mut app, "This makes 4 model calls. Go on?");
     }
 }

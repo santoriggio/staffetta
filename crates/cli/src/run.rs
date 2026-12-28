@@ -12,7 +12,7 @@ use staffetta_core::agent::ModelChoice;
 use staffetta_runner::{Harness, Live, RunInfo, Step, Update};
 use tokio::sync::mpsc;
 
-use crate::log::{describe, model_name};
+use crate::log::describe;
 
 #[derive(clap::Args)]
 pub struct PromptArgs {
@@ -211,7 +211,7 @@ async fn follow(mut live: Live, interactive: bool) -> Result<Outcome> {
         if (info.steps.len() > 1 || runs.len() > 1) && shown != now {
             if let Some(step) = position.map(|at| &info.steps[at]) {
                 let agent = info.agent.as_deref().unwrap_or_default();
-                eprintln!("\n{agent} {}  {}", step.name, model_name(step));
+                eprintln!("\n{agent} {}  {}", step.name, step.model_name());
             }
             shown = now;
         }

@@ -4,7 +4,9 @@
 //! [`Harness`].
 
 mod desk;
+mod eval;
 mod flow;
+mod inspect;
 mod live;
 mod run;
 
@@ -31,6 +33,8 @@ use desk::Desk;
 use run::AgentRun;
 
 pub use desk::ask;
+pub use eval::{Cell, EvalPlan, Evaluation, Variant, totals};
+pub use inspect::{describe_usage, inspect};
 pub use live::{Live, Update};
 pub use run::StepEvent;
 
@@ -44,6 +48,16 @@ pub struct Step {
     /// `None` keeps the standard ones of the CLI.
     pub instructions: Option<String>,
     pub tools: Vec<String>,
+}
+
+impl Step {
+    /// The system, and the model if one was chosen.
+    pub fn model_name(&self) -> String {
+        match &self.model {
+            Some(model) => format!("{}/{model}", self.system),
+            None => self.system.clone(),
+        }
+    }
 }
 
 /// What was asked, as kept in the run log.

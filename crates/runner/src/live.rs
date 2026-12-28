@@ -516,4 +516,40 @@ mod tests {
         let error = harness.launch_flow("f", "x".to_owned()).await.unwrap_err();
         assert!(error.to_string().contains("agent second: "), "{error}");
     }
+
+    #[tokio::test]
+    async fn an_eval_compares_versions_on_every_case() {
+        let (dir, harness) = project(&[("first", "good")]);
+        let prompt = harness.project().agents_folder().join("first/1-a.md");
+        staffetta_core::version::save(harness.project(), "first").unwrap();
+        fs::write(prompt, "bad").unwrap();
+        let cases = harness.project().evals_folder("first");
+        fs::create_dir_all(&cases).unwrap();
+        for (name, word) in [("one", "good"), ("two", "o")] {
+            let case = format!("request = \"x\"\n[expect]\ncontains = [\"{word}\"]\n");
+            fs::write(cases.join(format!("{name}.toml")), case).unwrap();
+        }
+        let plan = harness.plan_eval("first", vec![], vec![], 1).await.unwrap();
+        assert_eq!(plan.calls(), 4);
+        let mut running = harness.run_eval(plan);
+        let mut failed = Vec::new();
+        while let Some(cell) = running.next().await {
+            let cell = cell.unwrap();
+            if !cell.passed() {
+                failed.push((cell.variant.clone(), cell.case.clone()));
+            }
+            let run = crate::inspect(harness.project(), &cell.run.unwrap()).unwrap();
+            assert!(run.contains("## Received\n\nx\n"), "{run}");
+        }
+        failed.sort();
+        let expected = ["one", "two"].map(|case| ("v2".to_owned(), case.to_owned()));
+        assert_eq!(failed, expected);
+        let results = dir.path().join(".staffetta/evals/first/results");
+        assert_eq!(fs::read_dir(results).unwrap().count(), 1);
+
+        let error = harness
+            .plan_eval("first", vec!["v9".parse().unwrap()], vec![], 1)
+            .await;
+        assert!(error.unwrap_err()[0].contains("no version 9"));
+    }
 }

@@ -1,8 +1,10 @@
 mod check;
+mod eval;
 mod log;
 mod models;
 mod run;
 mod tools;
+mod version;
 
 use std::env;
 use std::io::{self, IsTerminal};
@@ -38,12 +40,20 @@ enum Command {
     Try(run::AgentArgs),
     /// Run one flow
     Flow(run::FlowArgs),
+    /// Save, compare and restore versions of an agent
+    #[command(subcommand)]
+    Version(version::Command),
+    /// Compare versions, models or options of an agent on its cases
+    Eval(eval::Args),
     /// List the logged runs, newest first
     Runs,
     /// Show the log of a run
     Log {
         /// Run id, or the newest run if left out
         id: Option<String>,
+        /// Show all that each prompt received, did and answered
+        #[arg(long)]
+        full: bool,
     },
 }
 
@@ -89,7 +99,9 @@ async fn execute(command: Option<Command>) -> Result<ExitCode> {
         Command::Try(args) => return run::agent(&harness, args).await,
         Command::Flow(args) => return run::flow(&harness, args).await,
         Command::Runs => log::list(project)?,
-        Command::Log { id } => log::show(project, id)?,
+        Command::Log { id, full } => log::show(project, id, full)?,
+        Command::Version(command) => version::run(project, command)?,
+        Command::Eval(args) => return eval::run(&harness, args).await,
     }
     Ok(ExitCode::SUCCESS)
 }

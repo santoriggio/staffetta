@@ -331,6 +331,15 @@ impl Project {
         self.folder().join("flows")
     }
 
+    /// Cases and results of one agent.
+    pub fn evals_folder(&self, agent: &str) -> PathBuf {
+        self.folder().join("evals").join(agent)
+    }
+
+    pub fn versions_folder(&self) -> PathBuf {
+        self.folder().join("versions")
+    }
+
     pub fn tools_folder(&self) -> PathBuf {
         self.folder().join("tools")
     }

@@ -91,10 +91,10 @@ Linux and Windows.
 
 ## Epic 9: Versions and evals
 
-- [ ] 9.1 Numbered versions, differences and rollback
-- [ ] 9.2 Eval cases and runs, with the number of calls shown first
-- [ ] 9.3 Compare versions, models, options or systems with `/eval`
-- [ ] 9.4 Inspect: what an agent received and did, tokens and time
+- [x] 9.1 Numbered versions, differences and rollback
+- [x] 9.2 Eval cases and runs, with the number of calls shown first
+- [x] 9.3 Compare versions, models, options or systems with `/eval`
+- [x] 9.4 Inspect: what an agent received and did, tokens and time
 
 ## Epic 10: Windows and Linux
 

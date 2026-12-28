@@ -228,7 +228,7 @@ impl Chat {
             let title = (!is_root).then(|| title(info, step));
             let model = info
                 .and_then(|info| info.steps.iter().find(|known| known.name == step))
-                .map(model_name)
+                .map(Step::model_name)
                 .unwrap_or_default();
             self.entries.push(Entry::Block(Block {
                 run: run.to_owned(),
@@ -388,13 +388,6 @@ fn title(info: Option<&RunInfo>, step: &str) -> String {
     match info {
         Some(info) if info.steps.len() > 1 => format!("{agent} {step}"),
         _ => agent.to_owned(),
-    }
-}
-
-pub fn model_name(step: &Step) -> String {
-    match &step.model {
-        Some(model) => format!("{}/{model}", step.system),
-        None => step.system.clone(),
     }
 }
 

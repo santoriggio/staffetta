@@ -62,6 +62,8 @@ other agents, and you see what each of them does while it happens.
 - `/model explorer 2-select` chooses the model and options of one prompt. The
   lists come from each system, and the choice is written in the prompt's file.
 - `/flows` lists the flows, and `/flow fix the dates are wrong` runs the flow `fix`.
+- `/eval explorer v3 v4` compares two versions of an agent on its cases, after
+  saying how many model calls that takes.
 - `ctrl+o` opens the full answer an agent handed over.
 - `esc` interrupts, and what you write in the meantime is sent afterwards.
 
@@ -179,6 +181,48 @@ it prints is the answer. If it fails, the agent reads its errors.
 
 Flows and tools run with your permissions, like any script. Read them before you
 use a `.staffetta` folder written by somebody else.
+
+## Versions and evals
+
+A version is a numbered copy of an agent, in `.staffetta/versions/`:
+
+    staffetta version save explorer
+    staffetta version diff explorer v1
+    staffetta version restore explorer v1
+
+Restoring saves what was there first, so nothing is lost. A version holds the
+settings and prompts of the agent, not the notes and tools it shares with others.
+
+To know whether a change made an agent better, write cases for it. A case is a
+request and what makes the answer good:
+
+    # .staffetta/evals/explorer/dates.toml
+    request = "Dates in the CSV export are wrong outside Italy"
+
+    [expect]
+    contains = ["src/dates.rs"]
+    lacks = ["src/lib.rs"]
+    # matches = '^src/\S+$'
+    # command = ["python3", ".staffetta/evals/check.py"]
+
+`matches` is a regular expression. `command` is a program that receives the answer
+on standard input and succeeds if it is good. All that you write has to hold.
+
+    staffetta eval explorer                          # the last two versions
+    staffetta eval explorer v1 now --times 3
+    staffetta eval explorer v2 v2+cursor/auto        # the same on another system
+    staffetta eval explorer v2 v2+effort=high
+
+It says how many model calls it takes and asks before starting. The agent as it is
+now is saved as a version first, so every result can be traced to what produced
+it. Results are kept in `.staffetta/evals/explorer/results/`. Models do not always
+answer the same way: use `--times` before trusting a small difference.
+
+Permissions are denied during an eval, because nobody is watching each run. Tools
+that can write still do: cases then run one at a time, on your real files.
+
+`staffetta log ID --full` shows all that each prompt of a run received, did and
+answered, with its time and tokens.
 
 ## Models
 
