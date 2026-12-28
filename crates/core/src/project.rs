@@ -23,7 +23,7 @@ type = "claude-code"
 command = "claude"
 
 # [systems.cursor]
-# type = "cursor-agent"      # or "grok-build"
+# type = "cursor-agent"
 # command = "cursor-agent"
 
 # Staffetta removes API keys from the environment of a CLI, so that a stray key
