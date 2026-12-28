@@ -1,0 +1,22 @@
+[package]
+name = "staffetta-runner"
+description = "Runs agents: one prompt after the other, each on its own system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+staffetta-adapters.workspace = true
+staffetta-core.workspace = true
+staffetta-tools.workspace = true
+thiserror = "2.0.25"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.55.1", features = ["rt", "macros"] }

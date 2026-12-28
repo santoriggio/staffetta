@@ -56,17 +56,7 @@ impl Cursor {
 
     /// Starts the CLI, ready for [`Run::open`].
     fn prepare(&self, request: RunRequest) -> Result<(Session, Run), AdapterError> {
-        if let Some(tool) = request
-            .builtin_tools
-            .iter()
-            .find(|tool| !TOOLS.contains(&tool.as_str()))
-        {
-            return Err(AdapterError::UnknownTool {
-                system: "Cursor",
-                tool: tool.clone(),
-                known: TOOLS.join(", "),
-            });
-        }
+        self.check_tools(&request.builtin_tools)?;
         // The CLI saves the model and options of every session as the user's new
         // defaults. A folder of its own leaves those alone, and makes a run
         // start from the system's defaults instead of the last ones used.
@@ -133,6 +123,17 @@ impl Adapter for Cursor {
         let (session, run) = self.prepare(request)?;
         tokio::spawn(run.drive());
         Ok(session)
+    }
+
+    fn check_tools(&self, names: &[String]) -> Result<(), AdapterError> {
+        match names.iter().find(|name| !TOOLS.contains(&name.as_str())) {
+            None => Ok(()),
+            Some(tool) => Err(AdapterError::UnknownTool {
+                system: "Cursor",
+                tool: tool.clone(),
+                known: TOOLS.join(", "),
+            }),
+        }
     }
 
     fn models<'a>(&'a self, place: Place<'a>) -> Answer<'a, Vec<Model>> {
@@ -610,6 +611,11 @@ fn current(answer: &Value, name: &str) -> Option<String> {
 fn describe(error: &Value) -> String {
     let message = text(&error["message"]);
     match error["data"]["message"].as_str() {
+        // Its own words do not help: this was seen with the network down.
+        Some("Failed to initialize session services") => {
+            "Cursor cannot reach its service. Check the connection, then `cursor-agent status`"
+                .to_owned()
+        }
         Some(details) => format!("{message}: {details}"),
         None => message,
     }

@@ -1,0 +1,329 @@
+//! Runs agents: one prompt after the other, each on its own system.
+//!
+//! The command line and the terminal interface both start agents through a
+//! [`Harness`].
+
+mod run;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Component, Path};
+
+use serde::{Deserialize, Serialize};
+use staffetta_adapters::adapter_for;
+use staffetta_core::adapter::{Adapter, ToolServer};
+use staffetta_core::agent::{self, Agent, Problems};
+use staffetta_core::catalog::{Catalog, CheckError, Source};
+use staffetta_core::project::{Project, System};
+use staffetta_core::runlog::RunLog;
+use staffetta_tools::{SERVER_NAME, Tool};
+
+pub use run::{AgentRun, StepEvent};
+
+/// One prompt, ready to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub name: String,
+    pub system: String,
+    pub model: Option<String>,
+    pub options: BTreeMap<String, String>,
+    /// `None` keeps the standard ones of the CLI.
+    pub instructions: Option<String>,
+    pub tools: Vec<String>,
+}
+
+/// What was asked, as kept in the run log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunInfo {
+    /// `None` for a prompt given on the command line.
+    pub agent: Option<String>,
+    pub request: String,
+    pub steps: Vec<Step>,
+}
+
+/// What a check found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Findings {
+    /// These would make a run fail.
+    pub problems: Problems,
+    /// These could not be checked.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("{}", .0.join("\n"))]
+    Problems(Problems),
+    #[error("cannot log the run: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Starts agents in one project.
+#[derive(Debug, Clone)]
+pub struct Harness {
+    project: Project,
+}
+
+impl Harness {
+    pub fn new(project: Project) -> Self {
+        Self { project }
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn system(&self, name: &str) -> Result<&System, String> {
+        let systems = &self.project.config().systems;
+        systems.get(name).ok_or_else(|| {
+            let known: Vec<_> = systems.keys().map(String::as_str).collect();
+            format!(
+                "no system is called \"{name}\" (declared: {})",
+                known.join(", ")
+            )
+        })
+    }
+
+    pub fn adapter(&self, name: &str) -> Result<Box<dyn Adapter>, String> {
+        adapter_for(self.system(name)?)
+            .ok_or_else(|| format!("Staffetta cannot start \"{name}\" yet"))
+    }
+
+    pub fn agents(&self) -> io::Result<Vec<String>> {
+        agent::list(&self.project.agents_folder())
+    }
+
+    pub fn agent(&self, name: &str) -> Result<Agent, Problems> {
+        agent::load(&self.project.agents_folder(), name)
+    }
+
+    /// Turns the prompts of an agent into steps, adding what they share.
+    pub fn steps(&self, agent: &Agent) -> Result<Vec<Step>, Problems> {
+        let mut problems = Vec::new();
+        let mut notes = String::new();
+        for name in &agent.knowledge {
+            match read_note(&self.project.knowledge_folder(), name) {
+                Ok(text) => {
+                    let text = text.trim();
+                    notes.push_str(&format!("\n\n<note name=\"{name}\">\n{text}\n</note>"));
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        let default = self.project.config().default_system();
+        let mut steps = Vec::new();
+        for prompt in &agent.prompts {
+            let (system, model) = match (&prompt.model, default) {
+                (Some(choice), _) => (choice.system.clone(), choice.model.clone()),
+                (None, Some(default)) => (default.to_owned(), None),
+                (None, None) => {
+                    problems.push(format!(
+                        "{}: no model is given and there is no defaults.system",
+                        prompt.name
+                    ));
+                    continue;
+                }
+            };
+            let mut tools = agent.tools.clone();
+            tools.extend(prompt.tools.iter().cloned());
+            tools.sort_unstable();
+            tools.dedup();
+            steps.push(Step {
+                name: prompt.name.clone(),
+                system,
+                model,
+                options: prompt.options.clone(),
+                instructions: Some(format!("{}{notes}", prompt.text)),
+                tools,
+            });
+        }
+        if problems.is_empty() {
+            Ok(steps)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Looks for anything that would make the steps fail. Runs no model.
+    pub async fn check(&self, steps: &[Step]) -> Findings {
+        let mut catalog = Catalog::open(&self.project.cache_folder());
+        let mut found = Findings::default();
+        for step in steps {
+            let name = &step.name;
+            let (system, adapter) = match (self.system(&step.system), self.adapter(&step.system)) {
+                (Ok(system), Ok(adapter)) => (system, adapter),
+                (Err(problem), _) | (_, Err(problem)) => {
+                    found.problems.push(format!("{name}: {problem}"));
+                    continue;
+                }
+            };
+            let (_, builtin) = split_tools(&step.tools);
+            if let Err(error) = adapter.check_tools(&builtin) {
+                found.problems.push(format!("{name}: {error}"));
+            }
+            let source = Source {
+                name: &step.system,
+                system,
+                adapter: adapter.as_ref(),
+                cwd: self.project.root(),
+            };
+            match catalog
+                .check(source, step.model.as_deref(), &step.options)
+                .await
+            {
+                Ok(()) => {}
+                Err(CheckError::Mismatch(error)) => {
+                    found.problems.push(format!("{name}: {error}"));
+                }
+                Err(CheckError::Unknown(error)) => found
+                    .warnings
+                    .push(format!("{name}: model and options not checked: {error}")),
+            }
+        }
+        found
+    }
+
+    /// Checks and starts a run. Must be called inside a Tokio runtime.
+    pub async fn start(&self, info: RunInfo) -> Result<AgentRun, StartError> {
+        let Findings { problems, warnings } = self.check(&info.steps).await;
+        if !problems.is_empty() {
+            return Err(StartError::Problems(problems));
+        }
+        let mut steps = Vec::new();
+        for step in &info.steps {
+            let adapter = self
+                .adapter(&step.system)
+                .map_err(|problem| StartError::Problems(vec![problem]))?;
+            let (own, builtin) = split_tools(&step.tools);
+            steps.push(run::Ready {
+                name: step.name.clone(),
+                adapter,
+                model: step.model.clone(),
+                options: step.options.clone(),
+                instructions: step.instructions.clone(),
+                builtin_tools: builtin,
+                tool_servers: self.tool_servers(&own)?,
+            });
+        }
+        let log = RunLog::create(&self.project.runs_folder(), &info)?;
+        let cwd = self.project.root().to_owned();
+        Ok(AgentRun::new(steps, info.request, cwd, log, warnings))
+    }
+
+    /// Staffetta itself, which every CLI starts to reach the tools.
+    fn tool_servers(&self, tools: &[String]) -> io::Result<Vec<ToolServer>> {
+        if tools.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = self
+            .project
+            .root()
+            .to_str()
+            .ok_or_else(|| io::Error::other("the path of the project is not valid text"))?;
+        Ok(vec![ToolServer {
+            name: SERVER_NAME.to_owned(),
+            command: env::current_exe()?,
+            args: ["tools", "--project", root, "--allow", &tools.join(",")]
+                .map(str::to_owned)
+                .to_vec(),
+        }])
+    }
+}
+
+/// Splits tool names between Staffetta's and the CLI's own.
+fn split_tools(names: &[String]) -> (Vec<String>, Vec<String>) {
+    names
+        .iter()
+        .cloned()
+        .partition(|name| name.parse::<Tool>().is_ok())
+}
+
+/// The extension can be left out.
+fn read_note(folder: &Path, name: &str) -> Result<String, String> {
+    let inside = Path::new(name)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if !inside {
+        return Err(format!("\"{name}\" is not the name of a note"));
+    }
+    fs::read_to_string(folder.join(name))
+        .or_else(|_| fs::read_to_string(folder.join(format!("{name}.md"))))
+        .map_err(|_| format!("there is no note \"{name}\" in {}", folder.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn harness(files: &[(&str, &str)]) -> (tempfile::TempDir, Harness) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::init(dir.path()).unwrap();
+        for (name, text) in files {
+            let path = project.folder().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        (dir, Harness::new(project))
+    }
+
+    #[test]
+    fn steps_share_tools_and_knowledge() {
+        let (_dir, harness) = harness(&[
+            (
+                "agents/a/agent.toml",
+                "description = \"A\"\ntools = [\"search\"]\nknowledge = [\"dates\"]\n",
+            ),
+            ("agents/a/1-one.md", "One."),
+            (
+                "agents/a/2-two.md",
+                "+++\nmodel = \"cursor/fast\"\ntools = [\"edit\", \"search\"]\n+++\nTwo.",
+            ),
+            ("knowledge/dates.md", "Use UTC.\n"),
+        ]);
+        let steps = harness.steps(&harness.agent("a").unwrap()).unwrap();
+        let note = "\n\n<note name=\"dates\">\nUse UTC.\n</note>";
+        assert_eq!(steps[0].system, "claude");
+        assert_eq!(steps[0].instructions, Some(format!("One.{note}")));
+        assert_eq!(steps[1].system, "cursor");
+        assert_eq!(steps[1].model.as_deref(), Some("fast"));
+        assert_eq!(steps[1].instructions, Some(format!("Two.{note}")));
+        assert_eq!(steps[1].tools, ["edit", "search"]);
+    }
+
+    #[test]
+    fn missing_notes_are_a_problem() {
+        let (_dir, harness) = harness(&[
+            (
+                "agents/a/agent.toml",
+                "description = \"A\"\nknowledge = [\"nope\", \"../staffetta.toml\"]\n",
+            ),
+            ("agents/a/1-one.md", "One."),
+        ]);
+        let problems = harness.steps(&harness.agent("a").unwrap()).unwrap_err();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[tokio::test]
+    async fn a_run_with_problems_does_not_start() {
+        let (dir, harness) = harness(&[]);
+        let step = |system: &str| Step {
+            name: "1-a".to_owned(),
+            system: system.to_owned(),
+            model: None,
+            options: BTreeMap::new(),
+            instructions: None,
+            tools: Vec::new(),
+        };
+        assert_eq!(harness.check(&[step("claude")]).await, Findings::default());
+        let info = RunInfo {
+            agent: None,
+            request: "x".to_owned(),
+            steps: vec![step("claude"), step("other")],
+        };
+        let error = harness.start(info).await.err().unwrap().to_string();
+        assert!(error.contains("no system is called \"other\""), "{error}");
+        assert!(!dir.path().join(".staffetta/runs").exists());
+    }
+}

@@ -827,10 +827,8 @@ dependencies = [
  "anyhow",
  "assert_cmd",
  "clap",
- "serde",
- "serde_json",
- "staffetta-adapters",
  "staffetta-core",
+ "staffetta-runner",
  "staffetta-tools",
  "tempfile",
  "tokio",
@@ -863,6 +861,19 @@ dependencies = [
  "tokio",
  "toml",
  "which",
+]
+
+[[package]]
+name = "staffetta-runner"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "staffetta-adapters",
+ "staffetta-core",
+ "staffetta-tools",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

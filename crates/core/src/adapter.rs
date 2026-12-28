@@ -140,6 +140,11 @@ pub trait Adapter: Send + Sync {
     /// Starts a run. Must be called inside a Tokio runtime.
     fn start(&self, request: RunRequest) -> Result<Session, AdapterError>;
 
+    /// Rejects built-in tools that the CLI is known not to have.
+    fn check_tools(&self, _names: &[String]) -> Result<(), AdapterError> {
+        Ok(())
+    }
+
     /// The models of the user's account. Runs no model.
     fn models<'a>(&'a self, place: Place<'a>) -> Answer<'a, Vec<Model>>;
 

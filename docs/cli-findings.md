@@ -102,3 +102,6 @@ searching in the project does not. A refused call is reported as `completed`.
 - The answer to a prompt carries no token counts.
 - The result of an MCP tool reaches the agent, but we only see
   `{"success": true}`, so the log cannot show it.
+- Without a connection to `api2.cursor.sh`, `session/new` fails with "Failed to
+  initialize session services", while `cursor-agent status` still says that you
+  are logged in.

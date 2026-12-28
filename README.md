@@ -46,6 +46,48 @@ Any other name is a built-in tool of the CLI. For Claude Code they are the likes
 of `Read` and `Bash`. For Cursor they are `edit`, `delete`, `move`, `execute` and
 `fetch`, while its own reading is always allowed.
 
+## Agents
+
+An agent is a folder with one or more prompts, which run in order. The model is
+chosen for each prompt, so one agent can use Cursor for a step and Claude for the
+next.
+
+    .staffetta/agents/explorer/
+      agent.toml
+      1-search.md
+      2-select.md
+
+`agent.toml` holds what every prompt shares. Only `description` is required:
+
+    description = "Finds the files a request needs"
+    tools = ["files", "search", "read"]
+    knowledge = ["naming"]
+
+`knowledge` names notes that every prompt starts with. A prompt is its text, with
+settings on top if it needs them:
+
+    +++
+    model = "claude/opus"
+    options = { effort = "high" }
+    +++
+    From the files handed over, keep only those to change and explain why.
+
+A prompt can also have `tools` of its own, for the built-in ones of its CLI. The
+text replaces the standard instructions of Claude Code, and is added to those of
+Cursor.
+
+Each prompt is a separate run. The first receives your request; the others
+receive your request and the answer of the prompt before, not the conversation.
+
+    staffetta check
+    staffetta try explorer "Dates in the CSV export are wrong"
+    staffetta try explorer --only 1-search "Dates in the CSV export are wrong"
+
+`staffetta check` finds missing notes, models and options that do not exist, and
+other mistakes, without running any model.
+
+## Models
+
 `staffetta models` asks each CLI which models your account has, and which
 options each one takes. The answers are kept for a day, or until the CLI is
 updated; `--refresh` asks again. A run with a model or an option that does not
