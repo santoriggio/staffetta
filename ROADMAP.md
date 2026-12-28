@@ -22,11 +22,11 @@ Linux and Windows.
 
 ## Epic 0: Checks before building
 
-- [ ] 0.1 Confirm Claude Code uses the subscription when another program starts it
-- [ ] 0.2 Capture the model and option list from Claude Code
-- [ ] 0.3 Check that Claude Code accepts our tool server and our instructions
-- [ ] 0.4 Check how Claude Code forwards permission requests
-- [ ] 0.5 Write down the findings
+- [x] 0.1 Confirm Claude Code uses the subscription when another program starts it
+- [x] 0.2 Capture the model and option list from Claude Code
+- [x] 0.3 Check that Claude Code accepts our tool server and our instructions
+- [x] 0.4 Check how Claude Code forwards permission requests
+- [x] 0.5 Write down the findings
 
 ## Epic 1: Foundations
 
